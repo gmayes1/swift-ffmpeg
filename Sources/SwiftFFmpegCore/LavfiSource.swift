@@ -69,7 +69,7 @@ public enum LavfiSourceKind: Sendable {
             return .anoisesrc(amplitude: amp, sampleRate: sr, channels: ch, duration: duration)
         case "allrgb", "allyuv", "colorchart", "gradients", "haldclutsrc", "life", "mandelbrot",
             "pal75bars", "pal100bars", "smptehdbars", "zoneplate", "sierpinski", "yuvtestsrc",
-            "cellauto", "nullsrc":
+            "cellauto", "nullsrc", "perlin", "mptestsrc", "colorspectrum":
             return .pattern(name: name, dimensions: dims, fps: fps, duration: duration)
         case "aevalsrc":
             let exprRaw = params["exprs"] ?? (argsString.contains("=") ? "sin(2*pi*440*t)" : argsString)

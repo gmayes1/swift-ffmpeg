@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.2.0"
+    public static let version = "1.3.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -185,6 +185,27 @@ public enum Capabilities {
         .init(name: "xbm_pipe", description: "piped xbm sequence", canDemux: true, canMux: true),
         .init(name: "xpm_pipe", description: "piped xpm sequence", canDemux: true, canMux: false),
         .init(name: "xwd_pipe", description: "piped xwd sequence", canDemux: true, canMux: false),
+        .init(name: "ac3", description: "raw AC-3", canDemux: true, canMux: false),
+        .init(name: "aqtitle", description: "AQTitle subtitles", canDemux: true, canMux: false),
+        .init(name: "dirac", description: "raw Dirac", canDemux: true, canMux: false),
+        .init(name: "dnxhd", description: "raw DNxHD (SMPTE VC-3)", canDemux: true, canMux: false),
+        .init(name: "dts", description: "raw DTS", canDemux: true, canMux: false),
+        .init(name: "eac3", description: "raw E-AC-3", canDemux: true, canMux: false),
+        .init(name: "flic", description: "FLI/FLC/FLX animation", canDemux: true, canMux: false),
+        .init(name: "mlp", description: "raw MLP", canDemux: true, canMux: false),
+        .init(name: "mp2", description: "MP2 (MPEG audio layer 2)", canDemux: true, canMux: false),
+        .init(name: "mpeg1video", description: "raw MPEG-1 video", canDemux: true, canMux: false),
+        .init(name: "mpeg2video", description: "raw MPEG-2 video", canDemux: true, canMux: false),
+        .init(name: "paf", description: "Amazing Studio Packed Animation File", canDemux: true, canMux: false),
+        .init(name: "pjs", description: "PJS (Phoenix Japanimation Society) subtitles", canDemux: true, canMux: false),
+        .init(name: "rso", description: "Lego Mindstorms RSO", canDemux: true, canMux: false),
+        .init(name: "spdif", description: "IEC 61937 (used on S/PDIF - IEC958)", canDemux: true, canMux: false),
+        .init(name: "stl", description: "Spruce subtitle format", canDemux: true, canMux: false),
+        .init(name: "subviewer", description: "SubViewer subtitle format", canDemux: true, canMux: false),
+        .init(name: "truehd", description: "raw TrueHD", canDemux: true, canMux: false),
+        .init(name: "vc1", description: "raw VC-1 video", canDemux: true, canMux: false),
+        .init(name: "vplayer", description: "VPlayer subtitles", canDemux: true, canMux: false),
+        .init(name: "wtv", description: "Windows Television (WTV)", canDemux: true, canMux: false),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -438,6 +459,27 @@ public enum Capabilities {
             name: "gremlin_dpcm", description: "DPCM Gremlin (pure Swift)", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
+            name: "pcm_s24daud", description: "PCM D-Cinema audio signed 24-bit (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_f24le", description: "PCM 24.0 floating point little-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "v408", description: "Uncompressed packed QT 4:4:4:4 (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "ayuv", description: "Uncompressed packed MS 4:4:4:4 (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "r10k", description: "AJA Kona 10-bit RGB Codec (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "cbd2_dpcm", description: "DPCM Cuberoot-Delta-Exact (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "adpcm_g726", description: "G.726 ADPCM (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -617,6 +659,55 @@ public enum Capabilities {
         .init(name: "ssim", signature: "VV->V", description: "Calculate the SSIM between two video streams."),
         .init(name: "unpremultiply", signature: "V->V", description: "UnPreMultiply first stream with alpha."),
         .init(name: "virtualbass", signature: "A->A", description: "Audio Virtual Bass."),
+        .init(name: "acrossfade", signature: "AA->A", description: "Cross fade two input audio streams."),
+        .init(
+            name: "afir", signature: "N->N",
+            description: "Apply Finite Impulse Response filter with supplied coefficients."),
+        .init(
+            name: "alphamerge", signature: "VV->V",
+            description: "Copy the luma value of the second input into the alpha channel of the first input."),
+        .init(name: "amultiply", signature: "AA->A", description: "Multiply two audio streams."),
+        .init(name: "apsnr", signature: "AA->A", description: "Measure Audio Peak Signal-to-Noise Ratio."),
+        .init(name: "asdr", signature: "AA->A", description: "Measure Audio Signal-to-Distortion Ratio."),
+        .init(
+            name: "asisdr", signature: "AA->A", description: "Measure Audio Scale-Invariant Signal-to-Distortion Ratio."
+        ),
+        .init(name: "axcorrelate", signature: "AA->A", description: "Cross-correlate two audio streams."),
+        .init(name: "bbox", signature: "V->V", description: "Compute bounding box for each frame."),
+        .init(name: "biquad", signature: "A->A", description: "Apply a biquad IIR filter with the given coefficients."),
+        .init(name: "blend", signature: "VV->V", description: "Blend two video frames into each other."),
+        .init(name: "colorspectrum", signature: "|->V", description: "Generate colors spectrum."),
+        .init(name: "compensationdelay", signature: "A->A", description: "Audio Compensation Delay Line."),
+        .init(name: "coreimage", signature: "V->V", description: "Video filtering using CoreImage API."),
+        .init(name: "coreimagesrc", signature: "|->V", description: "Video source using CoreImage API."),
+        .init(name: "corr", signature: "VV->V", description: "Calculate the correlation between two video streams."),
+        .init(name: "deesser", signature: "A->A", description: "Apply de-essing to the audio."),
+        .init(name: "delogo", signature: "V->V", description: "Remove logo from input video."),
+        .init(name: "drmeter", signature: "A->A", description: "Measure audio dynamic range."),
+        .init(name: "entropy", signature: "V->V", description: "Measure video frames entropy."),
+        .init(name: "epx", signature: "V->V", description: "Scale the input using EPX algorithm."),
+        .init(
+            name: "grayworld", signature: "V->V", description: "Adjust white balance using LAB gray world algorithm."),
+        .init(
+            name: "hdcd", signature: "A->A", description: "Apply High Definition Compatible Digital (HDCD) decoding."),
+        .init(name: "histogram", signature: "V->V", description: "Compute and draw a histogram."),
+        .init(name: "lumakey", signature: "V->V", description: "Turns a certain luma into transparency."),
+        .init(name: "mptestsrc", signature: "|->V", description: "Generate various test pattern."),
+        .init(name: "msad", signature: "VV->V", description: "Calculate the MSAD between two video streams."),
+        .init(name: "normalize", signature: "V->V", description: "Normalize RGB video."),
+        .init(name: "palettegen", signature: "V->V", description: "Find the optimal palette for a given stream."),
+        .init(
+            name: "paletteuse", signature: "VV->V", description: "Use a palette to downsample an input video stream."),
+        .init(name: "perlin", signature: "|->V", description: "Generate Perlin noise."),
+        .init(name: "pixelize", signature: "V->V", description: "Pixelize video."),
+        .init(name: "replaygain", signature: "A->A", description: "ReplayGain scanner."),
+        .init(name: "rgbashift", signature: "V->V", description: "Shift RGBA."),
+        .init(name: "showwaves", signature: "A->V", description: "Convert input audio to a video output."),
+        .init(name: "stereo3d", signature: "V->V", description: "Convert video stereoscopic 3D view."),
+        .init(name: "surround", signature: "A->A", description: "Apply audio surround upmix filter."),
+        .init(name: "tiltshelf", signature: "A->A", description: "Apply a tilt shelf filter."),
+        .init(name: "tonemap", signature: "V->V", description: "Conversion to/from different dynamic ranges."),
+        .init(name: "xfade", signature: "VV->V", description: "Cross fade one video with another video."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),

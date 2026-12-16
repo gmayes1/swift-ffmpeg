@@ -82,6 +82,10 @@ public enum AudioFilter: Sendable {
     case virtualbass(strength: Float)
     case dialoguenhance(enhance: Float)
     case silenceremove(threshold: Float)
+    case biquad(b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double)
+    case tiltshelf(freq: Double, gainDB: Double)
+    case deesser(intensity: Float)
+    case compensationdelay(mm: Double)
     case audioPassthrough(name: String)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
@@ -503,6 +507,28 @@ public enum AudioFilter: Sendable {
                 let thr = Float(max(0.0, min(0.5, Double(kv["start_threshold"] ?? "0.001") ?? 0.001)))
                 filters.append(.silenceremove(threshold: thr))
 
+            case "biquad":
+                let b0 = Double(kv["b0"] ?? "1") ?? 1
+                let b1 = Double(kv["b1"] ?? "0") ?? 0
+                let b2 = Double(kv["b2"] ?? "0") ?? 0
+                let a0 = Double(kv["a0"] ?? "1") ?? 1
+                let a1 = Double(kv["a1"] ?? "0") ?? 0
+                let a2 = Double(kv["a2"] ?? "0") ?? 0
+                filters.append(.biquad(b0: b0, b1: b1, b2: b2, a0: a0 == 0 ? 1 : a0, a1: a1, a2: a2))
+
+            case "tiltshelf":
+                let f = max(20.0, min(20000.0, Double(kv["f"] ?? "1000") ?? 1000))
+                let g = max(-24.0, min(24.0, Double(kv["g"] ?? "0") ?? 0))
+                filters.append(.tiltshelf(freq: f, gainDB: g))
+
+            case "deesser":
+                let i = Float(max(0.0, min(1.0, Double(kv["i"] ?? "0.5") ?? 0.5)))
+                filters.append(.deesser(intensity: i))
+
+            case "compensationdelay":
+                let mm = max(0.0, min(10000.0, Double(kv["mm"] ?? "0") ?? 0))
+                filters.append(.compensationdelay(mm: mm))
+
             case "ebur128", "aphasemeter", "replaygain", "superequalizer", "acrossover",
                 "adynamicequalizer", "anlmdn", "anequalizer", "mcompand", "acue", "aperms",
                 "arealtime", "abuffer", "abuffersink", "anullsink", "asplit", "astreamselect",
@@ -826,6 +852,25 @@ public final class AudioDSPProcessor {
                 stages.append(.dialoguenhance(enhance: e))
             case .silenceremove(let t):
                 stages.append(.silenceremove(threshold: t))
+            case .biquad(let b0, let b1, let b2, let a0, let a1, let a2):
+                let coeffs = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+                if let bq = vDSP.Biquad(
+                    coefficients: coeffs, channelCount: vDSP_Length(channels), sectionCount: 1, ofType: Float.self)
+                {
+                    stages.append(.biquad(bq))
+                }
+            case .tiltshelf(let f, let g):
+                if let bq = makeBiquad(kind: .highshelf, freq: f, q: 0.707, gainDB: g) {
+                    stages.append(.biquad(bq))
+                }
+            case .deesser(let i):
+                if let bq = makeBiquad(kind: .peaking, freq: 6500, q: 2.0, gainDB: Double(-i * 10.0)) {
+                    stages.append(.biquad(bq))
+                }
+            case .compensationdelay(let mm):
+                let sec = (mm / 1000.0) / 343.0
+                let ds = max(1, Int(sec * Double(sampleRate))) * channels
+                stages.append(.adelay(delaySamples: ds, ring: [Float](repeating: 0, count: ds), writeIdx: 0))
             }
         }
     }

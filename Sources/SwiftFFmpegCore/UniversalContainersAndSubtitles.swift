@@ -195,7 +195,7 @@ public enum UniversalContainersAndSubtitles {
     ]
 
     public static func probeBySignature(url: URL, ext: String) throws -> MediaProbe? {
-        let all = signatures + V12CodecsAndFormats.extendedSignatures
+        let all = signatures + V12CodecsAndFormats.extendedSignatures + V13CodecsAndFormats.v13Signatures
         guard let sig = all.first(where: { $0.ext == ext }) else { return nil }
         let data = try Data(contentsOf: url)
         guard data.starts(with: sig.magic) else {
