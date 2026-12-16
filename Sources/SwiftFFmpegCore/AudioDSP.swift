@@ -35,6 +35,10 @@ public enum AudioFilter: Sendable {
     case acrusher(bits: Int)
     case agate(threshold: Float, ratio: Float)
     case asubboost(dry: Float, wet: Float)
+    case aphaser(speed: Double, decay: Float)
+    case vibrato(frequency: Double, depth: Float)
+    case apulsator(hz: Double)
+    case haas(delayMs: Double)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -281,6 +285,24 @@ public enum AudioFilter: Sendable {
                 let wet = Float(max(0.0, min(1.0, Double(kv["wet"] ?? "1.0") ?? 1.0)))
                 filters.append(.asubboost(dry: dry, wet: wet))
 
+            case "aphaser":
+                let speed = max(0.1, min(10.0, Double(kv["speed"] ?? "0.5") ?? 0.5))
+                let decay = Float(max(0.1, min(0.99, Double(kv["decay"] ?? "0.4") ?? 0.4)))
+                filters.append(.aphaser(speed: speed, decay: decay))
+
+            case "vibrato":
+                let freq = max(0.1, min(20.0, Double(kv["f"] ?? "5.0") ?? 5.0))
+                let depth = Float(max(0.0, min(1.0, Double(kv["d"] ?? "0.5") ?? 0.5)))
+                filters.append(.vibrato(frequency: freq, depth: depth))
+
+            case "apulsator":
+                let hz = max(0.01, min(20.0, Double(kv["hz"] ?? "2.0") ?? 2.0))
+                filters.append(.apulsator(hz: hz))
+
+            case "haas":
+                let delay = max(0.1, min(40.0, Double(kv["delay"] ?? "2.0") ?? 2.0))
+                filters.append(.haas(delayMs: delay))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -338,6 +360,10 @@ public final class AudioDSPProcessor {
         case acrusher(levels: Float)
         case agate(threshold: Float, ratio: Float)
         case asubboost(dry: Float, wet: Float, lpState: Float)
+        case aphaser(speed: Double, decay: Float, phase: Double, last: Float)
+        case vibrato(frequency: Double, depth: Float, phase: Double)
+        case apulsator(hz: Double, phase: Double)
+        case haas(delaySamples: Int, ring: [Float], writeIdx: Int)
     }
 
     private var stages: [Stage] = []
@@ -471,6 +497,15 @@ public final class AudioDSPProcessor {
                 stages.append(.agate(threshold: thr, ratio: ratio))
             case .asubboost(let dry, let wet):
                 stages.append(.asubboost(dry: dry, wet: wet, lpState: 0))
+            case .aphaser(let speed, let decay):
+                stages.append(.aphaser(speed: speed, decay: decay, phase: 0, last: 0))
+            case .vibrato(let f, let d):
+                stages.append(.vibrato(frequency: f, depth: d, phase: 0))
+            case .apulsator(let hz):
+                stages.append(.apulsator(hz: hz, phase: 0))
+            case .haas(let delayMs):
+                let ds = max(1, Int((delayMs / 1000.0) * Double(sampleRate)))
+                stages.append(.haas(delaySamples: ds, ring: [Float](repeating: 0, count: ds), writeIdx: 0))
             }
         }
     }
@@ -833,6 +868,55 @@ public final class AudioDSPProcessor {
                     samples[i] = max(-1.0, min(1.0, dry * samples[i] + wet * lpState))
                 }
                 stages[idx] = .asubboost(dry: dry, wet: wet, lpState: lpState)
+
+            case .aphaser(let speed, let decay, var phase, var last):
+                let step = 2.0 * .pi * speed / Double(max(1, sampleRate))
+                for f in 0..<inputFrames {
+                    let mod = Float(0.5 + 0.5 * sin(phase))
+                    for c in 0..<channels {
+                        let x = samples[f * channels + c]
+                        let y = x + decay * mod * last
+                        last = y
+                        samples[f * channels + c] = max(-1.0, min(1.0, y))
+                    }
+                    phase += step
+                }
+                stages[idx] = .aphaser(speed: speed, decay: decay, phase: phase, last: last)
+
+            case .vibrato(let freq, let depth, var phase):
+                let step = 2.0 * .pi * freq / Double(max(1, sampleRate))
+                for f in 0..<inputFrames {
+                    let gain = 1.0 - depth * 0.1 * Float(sin(phase))
+                    for c in 0..<channels {
+                        samples[f * channels + c] = max(-1.0, min(1.0, samples[f * channels + c] * gain))
+                    }
+                    phase += step
+                }
+                stages[idx] = .vibrato(frequency: freq, depth: depth, phase: phase)
+
+            case .apulsator(let hz, var phase):
+                if channels >= 2 {
+                    let step = 2.0 * .pi * hz / Double(max(1, sampleRate))
+                    for f in 0..<inputFrames {
+                        let pan = Float(0.5 + 0.5 * sin(phase))
+                        samples[f * channels] *= pan
+                        samples[f * channels + 1] *= (1.0 - pan)
+                        phase += step
+                    }
+                }
+                stages[idx] = .apulsator(hz: hz, phase: phase)
+
+            case .haas(let delaySamples, var ring, var writeIdx):
+                if channels >= 2 && delaySamples > 0 {
+                    for f in 0..<inputFrames {
+                        let rIdx = f * channels + 1
+                        let delayed = ring[writeIdx]
+                        ring[writeIdx] = samples[rIdx]
+                        samples[rIdx] = delayed
+                        writeIdx = (writeIdx + 1) % delaySamples
+                    }
+                }
+                stages[idx] = .haas(delaySamples: delaySamples, ring: ring, writeIdx: writeIdx)
             }
         }
 

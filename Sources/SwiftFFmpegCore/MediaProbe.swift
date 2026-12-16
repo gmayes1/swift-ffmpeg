@@ -383,6 +383,15 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "aac" {
             return try AdditionalFormats.probeADTS(url: url)
         }
+        if ext == "qoi" {
+            return try V08Formats.probeQOI(url: url)
+        }
+        if ext == "tga" {
+            return try V08Formats.probeTGA(url: url)
+        }
+        if ext == "voc" {
+            return try V08Formats.probeVOC(url: url)
+        }
 
         var tempSymlinkDir: URL?
         defer {

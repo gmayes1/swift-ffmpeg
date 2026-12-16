@@ -50,6 +50,10 @@ public enum VideoFilter: Sendable {
     case fillborders(left: Int, right: Int, top: Int, bottom: Int)
     case deband(threshold: Double)
     case shuffleplanes(map0: Int, map1: Int, map2: Int, map3: Int)
+    case erosion
+    case dilation
+    case sobel
+    case noise(strength: Int)
     case format(RawPixelFormat)
     case fps(Double)
 
@@ -405,6 +409,19 @@ public enum VideoFilter: Sendable {
                 let m2 = max(0, min(3, Int(kv["map2"] ?? (positional.count > 2 ? positional[2] : "2")) ?? 2))
                 let m3 = max(0, min(3, Int(kv["map3"] ?? (positional.count > 3 ? positional[3] : "3")) ?? 3))
                 result.append(.shuffleplanes(map0: m0, map1: m1, map2: m2, map3: m3))
+
+            case "erosion":
+                result.append(.erosion)
+
+            case "dilation":
+                result.append(.dilation)
+
+            case "sobel":
+                result.append(.sobel)
+
+            case "noise":
+                let s = max(0, min(100, Int(kv["alls"] ?? kv["c0s"] ?? positional.first ?? "10") ?? 10))
+                result.append(.noise(strength: s))
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -1520,6 +1537,67 @@ public struct VideoFilterProcessor: Sendable {
                             for c in 0..<4 {
                                 dRow.storeBytes(of: px[maps[c]], toByteOffset: off + c, as: UInt8.self)
                             }
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .erosion:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var sBuf = srcBuf
+                    var dBuf = dstBuf
+                    _ = vImageMin_ARGB8888(&sBuf, &dBuf, nil, 0, 0, 3, 3, vImage_Flags(kvImageEdgeExtend))
+                }
+            }
+            return dest
+
+        case .dilation:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var sBuf = srcBuf
+                    var dBuf = dstBuf
+                    _ = vImageMax_ARGB8888(&sBuf, &dBuf, nil, 0, 0, 3, 3, vImage_Flags(kvImageEdgeExtend))
+                }
+            }
+            return dest
+
+        case .sobel:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            var kernel: [Int16] = [-1, 0, 1, -2, 0, 2, -1, 0, 1]
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var sBuf = srcBuf
+                    var dBuf = dstBuf
+                    _ = vImageConvolve_ARGB8888(
+                        &sBuf, &dBuf, nil, 0, 0, &kernel, 3, 3, 1, nil, vImage_Flags(kvImageEdgeExtend))
+                }
+            }
+            return dest
+
+        case .noise(let strength):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    var seed: UInt32 = 0x1234_5678
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            seed = seed &* 1_664_525 &+ 1_013_904_223
+                            let delta = Int(Int8(bitPattern: UInt8(seed >> 24))) * strength / 128
+                            let off = x * 4
+                            for c in 0..<3 {
+                                let v = Int(sRow.load(fromByteOffset: off + c, as: UInt8.self)) + delta
+                                dRow.storeBytes(of: UInt8(max(0, min(255, v))), toByteOffset: off + c, as: UInt8.self)
+                            }
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
                         }
                     }
                 }

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.7.0"
+    public static let version = "0.8.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -102,6 +102,7 @@ public enum Capabilities {
         .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
         .init(name: "png", description: "PNG image", canDemux: true, canMux: true),
         .init(name: "ppm", description: "PPM (Portable PixelMap) image", canDemux: true, canMux: true),
+        .init(name: "qoi_pipe", description: "piped qoi sequence", canDemux: true, canMux: true),
         .init(name: "rawvideo", description: "raw video", canDemux: true, canMux: true),
         .init(
             name: "s16be", description: "PCM signed 16-bit big-endian", canDemux: false, canMux: true),
@@ -118,7 +119,9 @@ public enum Capabilities {
         .init(name: "s8", description: "PCM signed 8-bit", canDemux: false, canMux: true),
         .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
         .init(name: "tiff", description: "TIFF image", canDemux: true, canMux: true),
+        .init(name: "ttml", description: "TTML subtitle", canDemux: false, canMux: true),
         .init(name: "u8", description: "PCM unsigned 8-bit", canDemux: false, canMux: true),
+        .init(name: "voc", description: "Creative Voice", canDemux: true, canMux: false),
         .init(name: "w64", description: "Sony Wave64", canDemux: true, canMux: false),
         .init(name: "wav", description: "WAV / WAVE (Waveform Audio)", canDemux: true, canMux: true),
         .init(name: "webm", description: "WebM (native EBML)", canDemux: true, canMux: true),
@@ -279,6 +282,15 @@ public enum Capabilities {
             name: "mp2", description: "MP2 (MPEG audio layer 2) header parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
+            name: "qoi", description: "QOI (Quite OK Image, pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "targa", description: "Truevision Targa image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "roq_dpcm", description: "DPCM id RoQ (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -320,6 +332,14 @@ public enum Capabilities {
         .init(name: "pan", signature: "A->A", description: "Remix channels with coefficients."),
         .init(name: "shuffleplanes", signature: "V->V", description: "Shuffle video planes."),
         .init(name: "tremolo", signature: "A->A", description: "Apply sinusoidal amplitude modulation."),
+        .init(name: "aphaser", signature: "A->A", description: "Add a phasing effect to the audio."),
+        .init(name: "apulsator", signature: "A->A", description: "Audio pulsator."),
+        .init(name: "dilation", signature: "V->V", description: "Apply dilation effect."),
+        .init(name: "erosion", signature: "V->V", description: "Apply erosion effect."),
+        .init(name: "haas", signature: "A->A", description: "Apply Haas Stereo Enhancer."),
+        .init(name: "noise", signature: "V->V", description: "Add noise."),
+        .init(name: "sobel", signature: "V->V", description: "Apply sobel operator."),
+        .init(name: "vibrato", signature: "A->A", description: "Sinusoidal phase modulation."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
@@ -567,6 +587,7 @@ public enum Capabilities {
         Supported file protocols:
         Input:
           concat
+          crypto
           data
           file
           http

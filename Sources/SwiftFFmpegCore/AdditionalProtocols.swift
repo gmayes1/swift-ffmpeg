@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Pure-Swift implementations of additional FFmpeg I/O protocols:
@@ -83,5 +84,22 @@ public enum AdditionalProtocols {
             let v = chunkStreamID - 64
             return Data([f | 1, UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)])
         }
+    }
+
+    // MARK: - crypto: Protocol (AES-GCM via CryptoKit)
+
+    public static func encryptAESGCM(_ plaintext: Data, key: Data) throws -> Data {
+        let symKey = SymmetricKey(data: key)
+        let sealed = try AES.GCM.seal(plaintext, using: symKey)
+        guard let combined = sealed.combined else {
+            throw FFmpegError.invalidArguments("Failed to seal AES-GCM payload")
+        }
+        return combined
+    }
+
+    public static func decryptAESGCM(_ combined: Data, key: Data) throws -> Data {
+        let symKey = SymmetricKey(data: key)
+        let box = try AES.GCM.SealedBox(combined: combined)
+        return try AES.GCM.open(box, using: symKey)
     }
 }

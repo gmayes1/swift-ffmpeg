@@ -14,7 +14,7 @@ struct CLIParityAndProbeTests {
         // Version & help
         let verRes = try TestFixtures.runProcessCapture(swiftFFmpeg, args: ["-version"])
         #expect(verRes.exitCode == 0)
-        #expect(String(decoding: verRes.stdout, as: UTF8.self).contains("0.7.0"))
+        #expect(String(decoding: verRes.stdout, as: UTF8.self).contains("0.8.0"))
 
         // Unknown option fails with exit 64
         let badRes = try TestFixtures.runProcessCapture(
