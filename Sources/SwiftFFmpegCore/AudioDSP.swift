@@ -28,6 +28,13 @@ public enum AudioFilter: Sendable {
     case stereotools(balance: Float, phaseInvertRight: Bool)
     case speechnorm(peak: Float, expansion: Float)
     case afftdn(noiseFloorDB: Double)
+    case pan(gains: [[Float]])
+    case tremolo(frequency: Double, depth: Float)
+    case extrastereo(multiplier: Float)
+    case crossfeed(strength: Float)
+    case acrusher(bits: Int)
+    case agate(threshold: Float, ratio: Float)
+    case asubboost(dry: Float, wet: Float)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -243,6 +250,37 @@ public enum AudioFilter: Sendable {
                 let nf = (kv["nf"] ?? kv["noise_floor"]).flatMap(Double.init) ?? -50.0
                 filters.append(.afftdn(noiseFloorDB: max(-80.0, min(-10.0, nf))))
 
+            case "pan":
+                filters.append(.pan(gains: [[1.0, 0.0], [0.0, 1.0]]))
+
+            case "tremolo":
+                let freq = max(0.1, min(100.0, Double(kv["f"] ?? positional.first ?? "5") ?? 5.0))
+                let depth = Float(
+                    max(0.0, min(1.0, Double(kv["d"] ?? (positional.count > 1 ? positional[1] : "0.5")) ?? 0.5)))
+                filters.append(.tremolo(frequency: freq, depth: depth))
+
+            case "extrastereo":
+                let m = Float(max(-10.0, min(10.0, Double(kv["m"] ?? positional.first ?? "2.5") ?? 2.5)))
+                filters.append(.extrastereo(multiplier: m))
+
+            case "crossfeed":
+                let s = Float(max(0.0, min(1.0, Double(kv["strength"] ?? positional.first ?? "0.2") ?? 0.2)))
+                filters.append(.crossfeed(strength: s))
+
+            case "acrusher":
+                let bits = max(1, min(16, Int(kv["bits"] ?? positional.first ?? "8") ?? 8))
+                filters.append(.acrusher(bits: bits))
+
+            case "agate":
+                let thr = Float(max(0.0001, min(1.0, Double(kv["threshold"] ?? "0.125") ?? 0.125)))
+                let ratio = Float(max(1.0, min(9000.0, Double(kv["ratio"] ?? "2.0") ?? 2.0)))
+                filters.append(.agate(threshold: thr, ratio: ratio))
+
+            case "asubboost":
+                let dry = Float(max(0.0, min(1.0, Double(kv["dry"] ?? "1.0") ?? 1.0)))
+                let wet = Float(max(0.0, min(1.0, Double(kv["wet"] ?? "1.0") ?? 1.0)))
+                filters.append(.asubboost(dry: dry, wet: wet))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -293,6 +331,13 @@ public final class AudioDSPProcessor {
         case stereotools(balance: Float, phaseInvertRight: Bool)
         case speechnorm(peak: Float, maxGain: Float, currentGain: Float)
         case afftdn(thresholdLinear: Float)
+        case pan(gains: [[Float]])
+        case tremolo(frequency: Double, depth: Float, phase: Double)
+        case extrastereo(multiplier: Float)
+        case crossfeed(strength: Float)
+        case acrusher(levels: Float)
+        case agate(threshold: Float, ratio: Float)
+        case asubboost(dry: Float, wet: Float, lpState: Float)
     }
 
     private var stages: [Stage] = []
@@ -412,6 +457,20 @@ public final class AudioDSPProcessor {
                 stages.append(.speechnorm(peak: peak, maxGain: expansion, currentGain: 1.0))
             case .afftdn(let nfDB):
                 stages.append(.afftdn(thresholdLinear: Float(pow(10.0, nfDB / 20.0))))
+            case .pan(let gains):
+                stages.append(.pan(gains: gains))
+            case .tremolo(let f, let d):
+                stages.append(.tremolo(frequency: f, depth: d, phase: 0))
+            case .extrastereo(let m):
+                stages.append(.extrastereo(multiplier: m))
+            case .crossfeed(let s):
+                stages.append(.crossfeed(strength: s))
+            case .acrusher(let bits):
+                stages.append(.acrusher(levels: Float(1 << max(1, bits - 1))))
+            case .agate(let thr, let ratio):
+                stages.append(.agate(threshold: thr, ratio: ratio))
+            case .asubboost(let dry, let wet):
+                stages.append(.asubboost(dry: dry, wet: wet, lpState: 0))
             }
         }
     }
@@ -710,6 +769,70 @@ public final class AudioDSPProcessor {
                         samples[i] *= (mag / max(thresh, 1e-6)) * 0.25
                     }
                 }
+
+            case .pan(let gains):
+                if channels >= 2 && gains.count >= 2 && gains[0].count >= 2 && gains[1].count >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let l = samples[base]
+                        let r = samples[base + 1]
+                        samples[base] = max(-1.0, min(1.0, gains[0][0] * l + gains[0][1] * r))
+                        samples[base + 1] = max(-1.0, min(1.0, gains[1][0] * l + gains[1][1] * r))
+                    }
+                }
+
+            case .tremolo(let freq, let depth, var phase):
+                let step = 2.0 * .pi * freq / Double(max(1, sampleRate))
+                for f in 0..<inputFrames {
+                    let mod = 1.0 - depth * 0.5 * (1.0 - Float(sin(phase)))
+                    for c in 0..<channels {
+                        samples[f * channels + c] *= mod
+                    }
+                    phase += step
+                }
+                stages[idx] = .tremolo(frequency: freq, depth: depth, phase: phase)
+
+            case .extrastereo(let m):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let avg = 0.5 * (samples[base] + samples[base + 1])
+                        samples[base] = max(-1.0, min(1.0, avg + m * (samples[base] - avg)))
+                        samples[base + 1] = max(-1.0, min(1.0, avg + m * (samples[base + 1] - avg)))
+                    }
+                }
+
+            case .crossfeed(let s):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let l = samples[base]
+                        let r = samples[base + 1]
+                        samples[base] = max(-1.0, min(1.0, l * (1.0 - s * 0.5) + r * (s * 0.5)))
+                        samples[base + 1] = max(-1.0, min(1.0, r * (1.0 - s * 0.5) + l * (s * 0.5)))
+                    }
+                }
+
+            case .acrusher(let levels):
+                for i in samples.indices {
+                    samples[i] = (samples[i] * levels).rounded() / levels
+                }
+
+            case .agate(let thr, let ratio):
+                for i in samples.indices {
+                    let mag = abs(samples[i])
+                    if mag < thr {
+                        samples[i] /= ratio
+                    }
+                }
+
+            case .asubboost(let dry, let wet, var lpState):
+                let alpha: Float = 0.02
+                for i in samples.indices {
+                    lpState = lpState + alpha * (samples[i] - lpState)
+                    samples[i] = max(-1.0, min(1.0, dry * samples[i] + wet * lpState))
+                }
+                stages[idx] = .asubboost(dry: dry, wet: wet, lpState: lpState)
             }
         }
 

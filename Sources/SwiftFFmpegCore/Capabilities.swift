@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.6.0"
+    public static let version = "0.7.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -43,14 +43,17 @@ public enum Capabilities {
 
     public static let formats: [FormatInfo] = [
         .init(name: "aiff", description: "Audio IFF", canDemux: true, canMux: true),
+        .init(name: "aac", description: "raw ADTS AAC (Advanced Audio Coding)", canDemux: true, canMux: false),
         .init(name: "asf", description: "ASF (Advanced / Active Streaming Format)", canDemux: true, canMux: false),
         .init(
             name: "ass", description: "SSA (SubStation Alpha) subtitle", canDemux: true, canMux: true),
+        .init(name: "au", description: "Sun AU", canDemux: true, canMux: true),
         .init(
             name: "avfoundation", description: "AVFoundation input device", canDemux: true, canMux: false),
         .init(name: "avi", description: "AVI (Audio Video Interleaved)", canDemux: true, canMux: true),
         .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", canDemux: true, canMux: true),
         .init(name: "caf", description: "Apple Core Audio Format", canDemux: true, canMux: true),
+        .init(name: "concat", description: "Virtual concatenation script", canDemux: true, canMux: false),
         .init(
             name: "dash", description: "MPEG-DASH (Dynamic Adaptive Streaming over HTTP)", canDemux: true, canMux: true),
         .init(
@@ -67,17 +70,19 @@ public enum Capabilities {
             canMux: true),
         .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: false),
         .init(name: "flv", description: "FLV (Flash Video)", canDemux: true, canMux: true),
-        .init(
-            name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true,
-            canMux: true),
+        .init(name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true, canMux: true),
+        .init(name: "h264", description: "raw H.264 video (Annex-B)", canDemux: true, canMux: false),
+        .init(name: "hash", description: "Hash testing (SHA256)", canDemux: false, canMux: true),
+        .init(name: "hevc", description: "raw HEVC video (Annex-B)", canDemux: true, canMux: false),
         .init(
             name: "heic", description: "High Efficiency Image File Format", canDemux: true, canMux: true),
         .init(name: "hls", description: "Apple HTTP Live Streaming", canDemux: false, canMux: true),
         .init(name: "image2", description: "image2 sequence", canDemux: true, canMux: true),
         .init(name: "ivf", description: "On2 IVF (VP8/VP9/AV1 elementary)", canDemux: true, canMux: true),
         .init(name: "jpeg", description: "JPEG image", canDemux: true, canMux: true),
-        .init(
-            name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
+        .init(name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
+        .init(name: "lrc", description: "LRC lyrics", canDemux: true, canMux: true),
+        .init(name: "md5", description: "MD5 testing", canDemux: false, canMux: true),
         .init(name: "m4a", description: "QuickTime / MOV / M4A", canDemux: true, canMux: true),
         .init(name: "m4v", description: "raw MPEG-4 video / M4V", canDemux: true, canMux: true),
         .init(name: "matroska", description: "Matroska (native EBML)", canDemux: true, canMux: true),
@@ -90,6 +95,7 @@ public enum Capabilities {
         ),
         .init(name: "mxf", description: "MXF (Material eXchange Format)", canDemux: true, canMux: false),
         .init(name: "null", description: "raw null video/audio", canDemux: false, canMux: true),
+        .init(name: "nut", description: "NUT", canDemux: true, canMux: false),
         .init(name: "ogg", description: "Ogg (Vorbis/Opus/Theora)", canDemux: true, canMux: true),
         .init(name: "opus", description: "Ogg Opus", canDemux: true, canMux: true),
         .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
@@ -113,10 +119,12 @@ public enum Capabilities {
         .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
         .init(name: "tiff", description: "TIFF image", canDemux: true, canMux: true),
         .init(name: "u8", description: "PCM unsigned 8-bit", canDemux: false, canMux: true),
+        .init(name: "w64", description: "Sony Wave64", canDemux: true, canMux: false),
         .init(name: "wav", description: "WAV / WAVE (Waveform Audio)", canDemux: true, canMux: true),
         .init(name: "webm", description: "WebM (native EBML)", canDemux: true, canMux: true),
         .init(name: "webvtt", description: "WebVTT subtitle", canDemux: true, canMux: true),
         .init(name: "webp", description: "WebP image", canDemux: true, canMux: false),
+        .init(name: "yuv4mpegpipe", description: "YUV4MPEG pipe", canDemux: true, canMux: true),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -262,6 +270,15 @@ public enum Capabilities {
             name: "adpcm_ima_wav", description: "ADPCM IMA WAV (pure Swift)", kind: "A", canDecode: true,
             canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
+            name: "adpcm_ms", description: "ADPCM Microsoft (pure Swift)", kind: "A", canDecode: true,
+            canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "pcm_u16le", description: "PCM unsigned 16-bit little-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "mp2", description: "MP2 (MPEG audio layer 2) header parser", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -287,6 +304,22 @@ public enum Capabilities {
         .init(name: "aecho", signature: "A->A", description: "Add echoing to the audio."),
         .init(name: "afade", signature: "A->A", description: "Fade the input audio in or out."),
         .init(name: "afftdn", signature: "A->A", description: "Denoise audio samples with spectral gating."),
+        .init(name: "acrusher", signature: "A->A", description: "Reduce audio bit resolution."),
+        .init(name: "agate", signature: "A->A", description: "Audio noise gate."),
+        .init(name: "asubboost", signature: "A->A", description: "Boost subwoofer frequencies."),
+        .init(name: "avgblur", signature: "V->V", description: "Apply Average Blur filter."),
+        .init(name: "colorbalance", signature: "V->V", description: "Adjust the color balance."),
+        .init(name: "colorlevels", signature: "V->V", description: "Adjust the color levels."),
+        .init(name: "crossfeed", signature: "A->A", description: "Apply headphone crossfeed filter."),
+        .init(name: "deband", signature: "V->V", description: "Debands video."),
+        .init(name: "extractplanes", signature: "V->V", description: "Extract planes as grayscale frames."),
+        .init(
+            name: "extrastereo", signature: "A->A", description: "Increase difference between stereo audio channels."),
+        .init(name: "fillborders", signature: "V->V", description: "Fill borders of the input video."),
+        .init(name: "histeq", signature: "V->V", description: "Apply global color histogram equalization."),
+        .init(name: "pan", signature: "A->A", description: "Remix channels with coefficients."),
+        .init(name: "shuffleplanes", signature: "V->V", description: "Shuffle video planes."),
+        .init(name: "tremolo", signature: "A->A", description: "Apply sinusoidal amplitude modulation."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
@@ -533,17 +566,22 @@ public enum Capabilities {
         """
         Supported file protocols:
         Input:
+          concat
+          data
           file
           http
           https
           pipe
+          rtmp
           rtp
           rtsp
+          subfile
           tcp
           udp
         Output:
           file
           pipe
+          rtmp
           rtp
           tcp
           udp

@@ -362,6 +362,27 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "ivf" {
             return try SoftwareCodecs.probeIVF(url: url, displayPath: displayPath)
         }
+        if ext == "y4m" {
+            return try AdditionalFormats.probeY4M(url: url)
+        }
+        if ext == "au" {
+            return try AdditionalFormats.probeAU(url: url)
+        }
+        if ext == "w64" {
+            return try AdditionalFormats.probeW64(url: url)
+        }
+        if ext == "nut" {
+            return try AdditionalFormats.probeNUT(url: url)
+        }
+        if ext == "h264" || ext == "264" {
+            return try AdditionalFormats.probeAnnexB(url: url, isHEVC: false)
+        }
+        if ext == "hevc" || ext == "h265" || ext == "265" {
+            return try AdditionalFormats.probeAnnexB(url: url, isHEVC: true)
+        }
+        if ext == "aac" {
+            return try AdditionalFormats.probeADTS(url: url)
+        }
 
         var tempSymlinkDir: URL?
         defer {
