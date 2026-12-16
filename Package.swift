@@ -7,9 +7,7 @@ let librarySwiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("InferIsolatedConformances"),
 ]
 
-let executableSwiftSettings: [SwiftSetting] = librarySwiftSettings + [
-    .defaultIsolation(MainActor.self),
-]
+let executableSwiftSettings: [SwiftSetting] = librarySwiftSettings
 
 let package = Package(
     name: "SwiftFFmpeg",

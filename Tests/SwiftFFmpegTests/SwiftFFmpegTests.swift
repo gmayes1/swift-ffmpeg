@@ -147,7 +147,7 @@ struct CLICapabilitiesTests {
         #expect(probeOpts.showEntries["format"] == ["duration"])
 
         let playCmd = try CLIParser.parse(arguments: ["ffplay", "-nodisp", "tone.wav"])
-        guard case let .play(playPath) = playCmd else {
+        guard case let .play(playPath, _) = playCmd else {
             Issue.record("Expected .play")
             return
         }
@@ -293,7 +293,7 @@ struct MediaPipelineTests {
         let filters = try VideoFilter.parseChain("crop=2:2:1:0,hflip")
         let processor = VideoFilterProcessor(filters: filters)
 
-        var srcPB = try TranscodePipeline.makeMutablePixelBuffer(width: 4, height: 2)
+        var srcPB = try MediaWriterConfig.buildMutablePixelBuffer(width: 4, height: 2)
         srcPB.accessUnsafeMutableRawPlaneBytes { planes in
             guard let plane = planes.first, let base = plane.bytes.baseAddress else { return }
             let bpr = plane.properties.bytesPerRow
@@ -308,7 +308,7 @@ struct MediaPipelineTests {
             }
         }
 
-        let dstPB = try TranscodePipeline.makeMutablePixelBuffer(width: 2, height: 2)
+        let dstPB = try MediaWriterConfig.buildMutablePixelBuffer(width: 2, height: 2)
         let srcRO = CVReadOnlyPixelBuffer(srcPB)
         processor.apply(from: srcRO, to: dstPB)
 
@@ -587,7 +587,7 @@ struct SyntheticAndDSPTests {
     func extendedVideoFiltersAndExport() throws {
         let chain = try VideoFilter.parseChain("pad=32:24:4:4:blue,drawbox=x=2:y=2:w=8:h=8:color=red,rotate=90,hue=s=1.2,unsharp=5:5:0.8,negate,fade=t=in:st=0:d=1,yadif,setpts=PTS-STARTPTS")
         let processor = VideoFilterProcessor(filters: chain)
-        let pb = try TranscodePipeline.makeMutablePixelBuffer(width: 16, height: 12)
+        let pb = try MediaWriterConfig.buildMutablePixelBuffer(width: 16, height: 12)
         let (outWidth, outHeight, encodedList) = try pb.withUnsafeBuffer { raw in
             let out = processor.processBGRA(raw, timeSeconds: 0.5)
             let bytes = try ["ppm", "pgm", "pam", "bmp"].map { ext in
@@ -830,49 +830,5 @@ struct ContainerAndSubtitleTests {
 
         #expect(spooled.url.pathExtension == "wav")
         #expect(try Data(contentsOf: spooled.url) == wavHeader)
-    }
-}
-
-private enum TestFixtures {
-    static func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(component: "swift-ffmpeg-tests-" + UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    static func findFFmpeg() -> String? {
-        for candidate in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"] {
-            if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    static func findFFprobe() -> String? {
-        for candidate in ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe"] {
-            if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    static func runProcess(_ executable: String, args: [String]) throws {
-        let proc = Process()
-        proc.executableURL = URL(filePath: executable)
-        proc.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-        try proc.run()
-        proc.waitUntilExit()
-        if proc.terminationStatus != 0 {
-            let outText = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            let errText = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw FFmpegError.mediaFailure("Reference tool failed (\(proc.terminationStatus)) running \(executable) \(args.joined(separator: " ")): stderr=\(errText) stdout=\(outText)")
-        }
     }
 }

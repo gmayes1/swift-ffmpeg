@@ -16,17 +16,8 @@ public enum RemuxPipeline {
         toTimeSeconds: Double? = nil,
         outputFormat: String? = nil
     ) async throws {
-        let destination = URL(filePath: output)
-        if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
-            switch overwrite {
-            case false:
-                return
-            case nil:
-                throw FFmpegError.outputAlreadyExists(output)
-            case true:
-                break
-            }
-        }
+        let destination = try OutputStaging.prepareDestination(path: output, overwrite: overwrite, allowPipe: false)
+            ?? URL(filePath: output)
 
         let fileType = try resolveFileType(
             extensionName: outputFormat ?? destination.pathExtension
@@ -145,8 +136,45 @@ public enum RemuxPipeline {
         if writer.status == .failed {
             throw writer.error ?? FFmpegError.mediaFailure("AVAssetWriter failed while finalizing output.")
         }
-        if reader.status == .failed {
-            throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed while reading input.")
+        try AssetReaderGuard.verifyCompleted(reader, context: "remux passthrough")
+    }
+
+    public static func selectMultiInputTracks(
+        inputs: [(inputIndex: Int, tracks: [AVAssetTrack])],
+        maps: [String],
+        disableVideo: Bool,
+        disableAudio: Bool,
+        disableSubtitles: Bool
+    ) throws -> [(inputIndex: Int, track: AVAssetTrack)] {
+        var selected: [(inputIndex: Int, track: AVAssetTrack)]
+        if maps.isEmpty {
+            selected = inputs.flatMap { entry in entry.tracks.map { (entry.inputIndex, $0) } }
+        } else {
+            selected = []
+            for spec in maps {
+                let clean = spec.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                var matchedAny = false
+                for entry in inputs {
+                    let matched = matchTracks(inputIndex: entry.inputIndex, tracks: entry.tracks, specifier: clean)
+                    for track in matched {
+                        matchedAny = true
+                        if !selected.contains(where: { $0.inputIndex == entry.inputIndex && $0.track.trackID == track.trackID }) {
+                            selected.append((entry.inputIndex, track))
+                        }
+                    }
+                }
+                if !matchedAny {
+                    throw FFmpegError.noMatchingStream(spec)
+                }
+            }
+        }
+
+        return selected.filter { pair in
+            let track = pair.track
+            if disableVideo && track.mediaType == .video { return false }
+            if disableAudio && track.mediaType == .audio { return false }
+            if disableSubtitles && [.subtitle, .text, .closedCaption].contains(track.mediaType) { return false }
+            return true
         }
     }
 
@@ -157,49 +185,49 @@ public enum RemuxPipeline {
         disableAudio: Bool,
         disableSubtitles: Bool
     ) throws -> [AVAssetTrack] {
-        var selected: [AVAssetTrack]
-        if maps.isEmpty {
-            selected = tracks
-        } else {
-            selected = []
-            for spec in maps {
-                let matched = matchTracks(tracks: tracks, specifier: spec)
-                if matched.isEmpty {
-                    throw FFmpegError.noMatchingStream(spec)
-                }
-                for track in matched where !selected.contains(where: { $0.trackID == track.trackID }) {
-                    selected.append(track)
-                }
-            }
-        }
-
-        return selected.filter { track in
-            if disableVideo && track.mediaType == .video { return false }
-            if disableAudio && track.mediaType == .audio { return false }
-            if disableSubtitles && [.subtitle, .text, .closedCaption].contains(track.mediaType) { return false }
-            return true
-        }
+        try selectMultiInputTracks(
+            inputs: [(0, tracks)],
+            maps: maps,
+            disableVideo: disableVideo,
+            disableAudio: disableAudio,
+            disableSubtitles: disableSubtitles
+        ).map(\.track)
     }
 
-    private static func matchTracks(tracks: [AVAssetTrack], specifier: String) -> [AVAssetTrack] {
-        // Supports "0", "0:0", "0:v", "0:v:0", "0:a", "0:a:0", "0:s:0"
+    private static func matchTracks(inputIndex: Int, tracks: [AVAssetTrack], specifier: String) -> [AVAssetTrack] {
+        // Supports "0", "1", "0:0", "1:0", "0:v", "1:a", "0:v:0", "1:a:0", "0:s:0"
         let parts = specifier.split(separator: ":").map(String.init)
         guard !parts.isEmpty else { return [] }
         if parts.count == 1 {
-            return parts[0] == "0" ? tracks : []
+            if let reqInput = Int(parts[0]) {
+                return reqInput == inputIndex ? tracks : []
+            }
+            if inputIndex == 0 {
+                switch parts[0].lowercased() {
+                case "v": return tracks.filter { $0.mediaType == .video }
+                case "a": return tracks.filter { $0.mediaType == .audio }
+                case "s": return tracks.filter { [.subtitle, .text, .closedCaption].contains($0.mediaType) }
+                default: return []
+                }
+            }
+            return []
         }
-        guard parts[0] == "0" else { return [] }
+
+        guard let reqInput = Int(parts[0]), reqInput == inputIndex else { return [] }
         if let directIdx = Int(parts[1]) {
             return directIdx < tracks.count ? [tracks[directIdx]] : []
         }
-        let mediaType: AVMediaType? = switch parts[1] {
-        case "v": .video
-        case "a": .audio
-        case "s": .subtitle
-        default: nil
+        let matching: [AVAssetTrack]
+        switch parts[1].lowercased() {
+        case "v":
+            matching = tracks.filter { $0.mediaType == .video }
+        case "a":
+            matching = tracks.filter { $0.mediaType == .audio }
+        case "s":
+            matching = tracks.filter { [.subtitle, .text, .closedCaption].contains($0.mediaType) }
+        default:
+            return []
         }
-        guard let mediaType else { return [] }
-        let matching = tracks.filter { $0.mediaType == mediaType }
         if parts.count >= 3, let subIdx = Int(parts[2]) {
             return subIdx < matching.count ? [matching[subIdx]] : []
         }
@@ -256,19 +284,6 @@ public enum RemuxPipeline {
         overwrite: Bool,
         body: (URL) async throws -> Void
     ) async throws {
-        let files = FileManager.default
-        let tempDir = destination.deletingLastPathComponent()
-            .appending(component: ".swift-ffmpeg-" + UUID().uuidString, directoryHint: .isDirectory)
-        try files.createDirectory(at: tempDir, withIntermediateDirectories: false)
-        defer { try? files.removeItem(at: tempDir) }
-
-        let staged = tempDir.appending(component: destination.lastPathComponent)
-        try await body(staged)
-
-        if overwrite && files.fileExists(atPath: destination.path(percentEncoded: false)) {
-            _ = try files.replaceItemAt(destination, withItemAt: staged)
-        } else {
-            try files.linkItem(at: staged, to: destination)
-        }
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: overwrite, body: body)
     }
 }

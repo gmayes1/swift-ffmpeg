@@ -4,9 +4,11 @@ import System
 
 public enum FFmpegError: Error, LocalizedError, Sendable {
     case invalidArguments(String)
+    case unsupportedOption(String)
     case missingInput
     case missingOutput
     case outputAlreadyExists(String)
+    case outputCancelledExisting(String)
     case inputNotFound(String)
     case unsupportedFormat(String)
     case unsupportedCodec(String)
@@ -24,7 +26,7 @@ public enum FFmpegError: Error, LocalizedError, Sendable {
 
     public var exitCode: Int32 {
         switch self {
-        case .invalidArguments, .missingInput, .missingOutput, .missingDimensions, .invalidDimensions:
+        case .invalidArguments, .unsupportedOption, .missingInput, .missingOutput, .missingDimensions, .invalidDimensions:
             64
         default:
             1
@@ -35,12 +37,16 @@ public enum FFmpegError: Error, LocalizedError, Sendable {
         switch self {
         case let .invalidArguments(message):
             "Invalid arguments: \(message)"
+        case let .unsupportedOption(message):
+            "Unsupported option: \(message)"
         case .missingInput:
             "Missing input (-i <input>)."
         case .missingOutput:
             "Missing output destination."
         case let .outputAlreadyExists(path):
             "Output file already exists: \(path). Use -y to overwrite."
+        case let .outputCancelledExisting(path):
+            "File '\(path)' already exists. Exiting."
         case let .inputNotFound(path):
             "Input file not found or unreadable: \(path)"
         case let .unsupportedFormat(name):
@@ -58,7 +64,7 @@ public enum FFmpegError: Error, LocalizedError, Sendable {
         case let .invalidDimensions(value):
             "Invalid dimensions '\(value)'. Expected WxH (e.g. 1920x1080)."
         case .missingDimensions:
-            "Raw video conversions that change geometry or planar layout require -s WxH."
+            "Raw video input size (-s WxH) or geometry change dimensions are required."
         case let .ioError(operation, code):
             "I/O failure during \(operation): \(code.localizedDescription)"
         case let .vImageError(code):

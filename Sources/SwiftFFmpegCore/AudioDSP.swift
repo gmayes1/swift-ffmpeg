@@ -9,38 +9,48 @@ public enum AudioFilter: Sendable {
     case highpass(frequency: Double, q: Double)
     case lowpass(frequency: Double, q: Double)
     case bandpass(frequency: Double, q: Double)
+    case bandreject(frequency: Double, q: Double)
+    case allpass(frequency: Double, q: Double)
     case equalizer(frequency: Double, q: Double, gainDB: Double)
+    case lowshelf(frequency: Double, q: Double, gainDB: Double)
+    case highshelf(frequency: Double, q: Double, gainDB: Double)
     case afade(isFadeOut: Bool, startSeconds: Double, durationSeconds: Double)
     case atempo(factor: Double)
     case loudnorm(targetRMSDB: Double)
+    case acompressor(thresholdDB: Double, ratio: Double, attackMs: Double, releaseMs: Double, makeupDB: Double)
+    case alimiter(limitLinear: Float, attackMs: Double, releaseMs: Double)
     case silencedetect(noiseDB: Double, durationSeconds: Double)
+    case volumedetect
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
-        guard let graph, !graph.trimmingCharacters(in: .whitespaces).isEmpty else {
+        guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
         var filters: [AudioFilter] = []
-        for rawItem in graph.split(separator: ",") {
-            let item = rawItem.trimmingCharacters(in: .whitespaces)
-            let parts = item.split(separator: "=", maxSplits: 1)
-            let name = String(parts[0]).lowercased()
-            let arg = parts.count > 1 ? String(parts[1]) : ""
-            let kv = parseKeyValues(arg)
+        for rawItem in FilterGraphTokenizer.splitTopLevel(graph, delimiter: ",") {
+            let item = rawItem.trimmingCharacters(in: .whitespacesAndNewlines)
+            if item.isEmpty { continue }
+            let (name, arg) = FilterGraphTokenizer.splitFilterSpec(item)
+            let (positional, kv) = FilterGraphTokenizer.parseArgs(arg)
 
             switch name {
             case "anull":
                 filters.append(.anull)
+
             case "volume":
-                let val = kv["volume"] ?? arg
+                let val = kv["volume"] ?? positional.first ?? arg
                 guard let factor = parseVolumeFactor(val) else {
                     throw FFmpegError.unsupportedFilter("volume=\(arg)")
                 }
                 filters.append(.volume(factor))
+
             case "aresample":
-                guard let sr = Int(arg), sr > 0 else {
+                let srRaw = kv["sample_rate"] ?? kv["osr"] ?? positional.first ?? arg
+                guard let sr = Int(srRaw), sr > 0 else {
                     throw FFmpegError.unsupportedFilter("aresample=\(arg)")
                 }
                 filters.append(.aresample(sampleRate: sr))
+
             case "aformat":
                 var fmt: AudioSampleFormat?
                 var sr: Int?
@@ -57,57 +67,114 @@ public enum AudioFilter: Sendable {
                     }
                 }
                 filters.append(.aformat(sampleFormat: fmt, sampleRate: sr, channels: ch))
+
             case "highpass":
-                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? Double(arg) ?? 200.0
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? positional.first.flatMap(Double.init) ?? 200.0
                 let q = kv["w"].flatMap(Double.init) ?? 0.70710678
                 filters.append(.highpass(frequency: max(1.0, freq), q: max(0.1, q)))
+
             case "lowpass":
-                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? Double(arg) ?? 500.0
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? positional.first.flatMap(Double.init) ?? 500.0
                 let q = kv["w"].flatMap(Double.init) ?? 0.70710678
                 filters.append(.lowpass(frequency: max(1.0, freq), q: max(0.1, q)))
+
             case "bandpass":
-                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? Double(arg) ?? 1000.0
-                let q = kv["w"].flatMap(Double.init) ?? 1.0
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? positional.first.flatMap(Double.init) ?? 1000.0
+                let q = (kv["w"] ?? kv["q"]).flatMap(Double.init) ?? 1.0
                 filters.append(.bandpass(frequency: max(1.0, freq), q: max(0.1, q)))
+
+            case "bandreject", "notch":
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? positional.first.flatMap(Double.init) ?? 1000.0
+                let q = (kv["w"] ?? kv["q"]).flatMap(Double.init) ?? 1.0
+                filters.append(.bandreject(frequency: max(1.0, freq), q: max(0.1, q)))
+
+            case "allpass":
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? positional.first.flatMap(Double.init) ?? 1000.0
+                let q = (kv["w"] ?? kv["q"]).flatMap(Double.init) ?? 0.70710678
+                filters.append(.allpass(frequency: max(1.0, freq), q: max(0.1, q)))
+
             case "equalizer":
                 let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? 1000.0
                 let q = (kv["w"] ?? kv["width"]).flatMap(Double.init) ?? 1.0
                 let g = (kv["g"] ?? kv["gain"]).flatMap(Double.init) ?? 0.0
                 filters.append(.equalizer(frequency: max(1.0, freq), q: max(0.1, q), gainDB: g))
+
+            case "lowshelf", "bass":
+                let defaultFreq = name == "bass" ? 100.0 : 250.0
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? defaultFreq
+                let q = (kv["w"] ?? kv["width"] ?? kv["s"]).flatMap(Double.init) ?? 0.70710678
+                let g = (kv["g"] ?? kv["gain"]).flatMap(Double.init) ?? (positional.first.flatMap(Double.init) ?? 0.0)
+                filters.append(.lowshelf(frequency: max(1.0, freq), q: max(0.1, q), gainDB: g))
+
+            case "highshelf", "treble":
+                let defaultFreq = name == "treble" ? 3000.0 : 4000.0
+                let freq = (kv["f"] ?? kv["frequency"]).flatMap(Double.init) ?? defaultFreq
+                let q = (kv["w"] ?? kv["width"] ?? kv["s"]).flatMap(Double.init) ?? 0.70710678
+                let g = (kv["g"] ?? kv["gain"]).flatMap(Double.init) ?? (positional.first.flatMap(Double.init) ?? 0.0)
+                filters.append(.highshelf(frequency: max(1.0, freq), q: max(0.1, q), gainDB: g))
+
             case "afade":
                 let type = (kv["t"] ?? kv["type"] ?? "in").lowercased()
                 let st = (kv["st"] ?? kv["start_time"]).flatMap(Double.init) ?? 0.0
                 let dur = (kv["d"] ?? kv["duration"]).flatMap(Double.init) ?? 1.0
                 filters.append(.afade(isFadeOut: type == "out", startSeconds: st, durationSeconds: max(0.001, dur)))
+
             case "atempo":
-                guard let tempo = Double(arg), tempo >= 0.5, tempo <= 2.0 else {
+                let valStr = kv["tempo"] ?? positional.first ?? arg
+                guard let tempo = Double(valStr), tempo >= 0.01, tempo <= 100.0 else {
                     throw FFmpegError.unsupportedFilter("atempo=\(arg)")
                 }
-                filters.append(.atempo(factor: tempo))
+                var remaining = tempo
+                while remaining > 2.0 {
+                    filters.append(.atempo(factor: 2.0))
+                    remaining /= 2.0
+                }
+                while remaining < 0.5 {
+                    filters.append(.atempo(factor: 0.5))
+                    remaining /= 0.5
+                }
+                filters.append(.atempo(factor: remaining))
+
             case "loudnorm", "dynaudnorm":
                 let target = (kv["i"] ?? kv["integrated"]).flatMap(Double.init) ?? -16.0
                 filters.append(.loudnorm(targetRMSDB: target))
+
+            case "acompressor":
+                let threshRaw = kv["threshold"] ?? "-18dB"
+                let threshDB = parseDB(threshRaw) ?? -18.0
+                let ratio = max(1.0, min(20.0, kv["ratio"].flatMap(Double.init) ?? 2.0))
+                let attack = max(0.01, kv["attack"].flatMap(Double.init) ?? 20.0)
+                let release = max(1.0, kv["release"].flatMap(Double.init) ?? 250.0)
+                let makeup = kv["makeup"].flatMap(parseDB) ?? 0.0
+                filters.append(.acompressor(
+                    thresholdDB: threshDB,
+                    ratio: ratio,
+                    attackMs: attack,
+                    releaseMs: release,
+                    makeupDB: makeup
+                ))
+
+            case "alimiter":
+                let limitRaw = kv["limit"] ?? "1.0"
+                let limitLinear = Float(parseVolumeFactor(limitRaw) ?? 1.0)
+                let attack = max(0.1, kv["attack"].flatMap(Double.init) ?? 5.0)
+                let release = max(1.0, kv["release"].flatMap(Double.init) ?? 50.0)
+                filters.append(.alimiter(limitLinear: max(0.0625, min(1.0, limitLinear)), attackMs: attack, releaseMs: release))
+
             case "silencedetect":
                 let noiseStr = kv["n"] ?? kv["noise"] ?? "-60dB"
                 let noiseDB = parseDB(noiseStr) ?? -60.0
                 let dur = (kv["d"] ?? kv["duration"]).flatMap(Double.init) ?? 2.0
                 filters.append(.silencedetect(noiseDB: noiseDB, durationSeconds: max(0.01, dur)))
+
+            case "volumedetect":
+                filters.append(.volumedetect)
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
         }
         return filters
-    }
-
-    private static func parseKeyValues(_ text: String) -> [String: String] {
-        var dict: [String: String] = [:]
-        for kv in text.split(separator: ":") {
-            let pair = kv.split(separator: "=", maxSplits: 1)
-            if pair.count == 2 {
-                dict[pair[0].lowercased()] = String(pair[1])
-            }
-        }
-        return dict
     }
 
     private static func parseDB(_ text: String) -> Double? {
@@ -137,9 +204,12 @@ public final class AudioDSPProcessor {
         case volume(Float)
         case biquad(vDSP.Biquad<Float>)
         case fade(isFadeOut: Bool, startSeconds: Double, durationSeconds: Double)
-        case atempo(factor: Double)
+        case atempo(factor: Double, remainder: [Float])
         case loudnorm(targetLinearRMS: Float)
+        case compressor(thresholdDB: Double, ratio: Double, attackCoeff: Double, releaseCoeff: Double, makeupGain: Float, envelopeDB: Double)
+        case limiter(limitLinear: Float, attackCoeff: Double, releaseCoeff: Double, gainState: Float)
         case silencedetect(thresholdLinear: Float, minDuration: Double, inSilence: Bool, silenceStart: Double)
+        case volumedetect(sampleCount: Int, sumSquares: Double, peakLinear: Double)
     }
 
     private var stages: [Stage] = []
@@ -147,10 +217,9 @@ public final class AudioDSPProcessor {
     private let channels: Int
     private var processedFrames: Int = 0
     private var runningEnvelope: Float = 0.1
-    private var tempoRemainder: [Float] = []
 
     public init(filters: [AudioFilter], sampleRate: Double, channels: Int) {
-        self.sampleRate = sampleRate
+        self.sampleRate = max(1.0, sampleRate)
         self.channels = max(1, channels)
 
         for filter in filters {
@@ -173,19 +242,56 @@ public final class AudioDSPProcessor {
                 if let bq = makeBiquad(kind: .bandpass, freq: freq, q: q, gainDB: 0) {
                     stages.append(.biquad(bq))
                 }
+            case let .bandreject(freq, q):
+                if let bq = makeBiquad(kind: .bandreject, freq: freq, q: q, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case let .allpass(freq, q):
+                if let bq = makeBiquad(kind: .allpass, freq: freq, q: q, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
             case let .equalizer(freq, q, gainDB):
                 if let bq = makeBiquad(kind: .peaking, freq: freq, q: q, gainDB: gainDB) {
+                    stages.append(.biquad(bq))
+                }
+            case let .lowshelf(freq, q, gainDB):
+                if let bq = makeBiquad(kind: .lowshelf, freq: freq, q: q, gainDB: gainDB) {
+                    stages.append(.biquad(bq))
+                }
+            case let .highshelf(freq, q, gainDB):
+                if let bq = makeBiquad(kind: .highshelf, freq: freq, q: q, gainDB: gainDB) {
                     stages.append(.biquad(bq))
                 }
             case let .afade(isOut, st, dur):
                 stages.append(.fade(isFadeOut: isOut, startSeconds: st, durationSeconds: dur))
             case let .atempo(factor):
                 if abs(factor - 1.0) > 1e-4 {
-                    stages.append(.atempo(factor: factor))
+                    stages.append(.atempo(factor: factor, remainder: []))
                 }
             case let .loudnorm(targetDB):
                 let targetRMS = Float(pow(10.0, targetDB / 20.0))
                 stages.append(.loudnorm(targetLinearRMS: targetRMS))
+            case let .acompressor(threshDB, ratio, attackMs, releaseMs, makeupDB):
+                let attCoeff = exp(-1.0 / max(1.0, (attackMs * 0.001) * self.sampleRate))
+                let relCoeff = exp(-1.0 / max(1.0, (releaseMs * 0.001) * self.sampleRate))
+                let makeup = Float(pow(10.0, makeupDB / 20.0))
+                stages.append(.compressor(
+                    thresholdDB: threshDB,
+                    ratio: ratio,
+                    attackCoeff: attCoeff,
+                    releaseCoeff: relCoeff,
+                    makeupGain: makeup,
+                    envelopeDB: -96.0
+                ))
+            case let .alimiter(limitLinear, attackMs, releaseMs):
+                let attCoeff = exp(-1.0 / max(1.0, (attackMs * 0.001) * self.sampleRate))
+                let relCoeff = exp(-1.0 / max(1.0, (releaseMs * 0.001) * self.sampleRate))
+                stages.append(.limiter(
+                    limitLinear: limitLinear,
+                    attackCoeff: attCoeff,
+                    releaseCoeff: relCoeff,
+                    gainState: 1.0
+                ))
             case let .silencedetect(noiseDB, dur):
                 let threshold = Float(pow(10.0, noiseDB / 20.0))
                 stages.append(.silencedetect(
@@ -194,6 +300,8 @@ public final class AudioDSPProcessor {
                     inSilence: false,
                     silenceStart: 0.0
                 ))
+            case .volumedetect:
+                stages.append(.volumedetect(sampleCount: 0, sumSquares: 0.0, peakLinear: 0.0))
             }
         }
     }
@@ -207,13 +315,74 @@ public final class AudioDSPProcessor {
             processedFrames += samples.count / channels
             return
         }
+        processStages(startingAt: 0, samples: &samples)
+    }
+
+    /// Drains any buffered OLA `atempo` remainder frames through downstream stages and emits analysis summaries.
+    public func flush() -> [Float] {
+        var flushed: [Float] = []
+        for idx in stages.indices {
+            if case let .atempo(factor, rem) = stages[idx], !rem.isEmpty {
+                var drained = flushOLA(remainder: rem, factor: factor)
+                stages[idx] = .atempo(factor: factor, remainder: [])
+                if !drained.isEmpty {
+                    processStages(startingAt: idx + 1, samples: &drained)
+                    flushed.append(contentsOf: drained)
+                }
+            }
+        }
+        emitDiagnosticsSummary()
+        return flushed
+    }
+
+    public func flushSilenceDetectIfNeeded() {
+        emitDiagnosticsSummary()
+    }
+
+    private func emitDiagnosticsSummary() {
+        let endTime = Double(processedFrames) / sampleRate
+        for stage in stages {
+            switch stage {
+            case let .silencedetect(_, minDur, true, start):
+                let dur = endTime - start
+                if dur >= minDur {
+                    let msg = String(
+                        format: "[silencedetect] silence_start: %.6f | silence_end: %.6f | silence_duration: %.6f",
+                        start, endTime, dur
+                    )
+                    DiagnosticContext.current.emit(.info, msg)
+                }
+            case let .volumedetect(count, sumSq, peak):
+                if count > 0 {
+                    let meanRMS = sqrt(sumSq / Double(count))
+                    let meanDB = meanRMS > 0 ? 20.0 * log10(meanRMS) : -91.0
+                    let maxDB = peak > 0 ? 20.0 * log10(peak) : -91.0
+                    let msg = String(
+                        format: "[volumedetect] n_samples: %d | mean_volume: %.1f dB | max_volume: %.1f dB",
+                        count, meanDB, maxDB
+                    )
+                    DiagnosticContext.current.emit(.info, msg)
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private func processStages(startingAt startIdx: Int, samples: inout [Float]) {
+        guard startIdx < stages.count, !samples.isEmpty else {
+            processedFrames += samples.count / channels
+            return
+        }
 
         let inputFrames = samples.count / channels
         var scratch = [Float](repeating: 0, count: samples.count)
 
-        for idx in stages.indices {
+        for idx in startIdx..<stages.count {
+            if samples.isEmpty { break }
             switch stages[idx] {
             case let .volume(gain):
+                if scratch.count != samples.count { scratch = [Float](repeating: 0, count: samples.count) }
                 vDSP.multiply(gain, samples, result: &scratch)
                 samples = scratch
 
@@ -236,6 +405,7 @@ public final class AudioDSPProcessor {
                 }
 
             case let .loudnorm(targetRMS):
+                if scratch.count != samples.count { scratch = [Float](repeating: 0, count: samples.count) }
                 var rms: Float = 0
                 vDSP_rmsqv(samples, 1, &rms, vDSP_Length(samples.count))
                 let smoothed = 0.9 * runningEnvelope + 0.1 * max(rms, 1e-4)
@@ -243,6 +413,57 @@ public final class AudioDSPProcessor {
                 let gain = min(8.0, max(0.1, targetRMS / smoothed))
                 vDSP.multiply(gain, samples, result: &scratch)
                 samples = scratch
+
+            case let .compressor(threshDB, ratio, attCoeff, relCoeff, makeupGain, initialEnv):
+                var envDB = initialEnv
+                let frames = samples.count / channels
+                for f in 0..<frames {
+                    let base = f * channels
+                    var peak: Float = 0
+                    for c in 0..<channels {
+                        peak = max(peak, abs(samples[base + c]))
+                    }
+                    let levelDB = 20.0 * log10(max(Double(peak), 1e-6))
+                    let coeff = levelDB > envDB ? attCoeff : relCoeff
+                    envDB = coeff * envDB + (1.0 - coeff) * levelDB
+                    let overDB = max(0.0, envDB - threshDB)
+                    let gainReductionDB = overDB * (1.0 - 1.0 / ratio)
+                    let gain = Float(pow(10.0, -gainReductionDB / 20.0)) * makeupGain
+                    for c in 0..<channels {
+                        samples[base + c] *= gain
+                    }
+                }
+                stages[idx] = .compressor(
+                    thresholdDB: threshDB,
+                    ratio: ratio,
+                    attackCoeff: attCoeff,
+                    releaseCoeff: relCoeff,
+                    makeupGain: makeupGain,
+                    envelopeDB: envDB
+                )
+
+            case let .limiter(limitLinear, attCoeff, relCoeff, initialGain):
+                var curGain = initialGain
+                let frames = samples.count / channels
+                for f in 0..<frames {
+                    let base = f * channels
+                    var peak: Float = 0
+                    for c in 0..<channels {
+                        peak = max(peak, abs(samples[base + c]))
+                    }
+                    let targetGain: Float = peak > limitLinear ? (limitLinear / peak) : 1.0
+                    let coeff = Double(targetGain) < Double(curGain) ? attCoeff : relCoeff
+                    curGain = Float(coeff * Double(curGain) + (1.0 - coeff) * Double(targetGain))
+                    for c in 0..<channels {
+                        samples[base + c] = max(-limitLinear, min(limitLinear, samples[base + c] * curGain))
+                    }
+                }
+                stages[idx] = .limiter(
+                    limitLinear: limitLinear,
+                    attackCoeff: attCoeff,
+                    releaseCoeff: relCoeff,
+                    gainState: curGain
+                )
 
             case let .silencedetect(threshold, minDur, inSilence, silenceStart):
                 var curSilence = inSilence
@@ -264,10 +485,10 @@ public final class AudioDSPProcessor {
                         let dur = t - curStart
                         if dur >= minDur {
                             let msg = String(
-                                format: "[silencedetect] silence_start: %.6f | silence_end: %.6f | silence_duration: %.6f\n",
+                                format: "[silencedetect] silence_start: %.6f | silence_end: %.6f | silence_duration: %.6f",
                                 curStart, t, dur
                             )
-                            FileHandle.standardError.write(Data(msg.utf8))
+                            DiagnosticContext.current.emit(.info, msg)
                         }
                         curSilence = false
                     }
@@ -279,8 +500,26 @@ public final class AudioDSPProcessor {
                     silenceStart: curStart
                 )
 
-            case let .atempo(factor):
-                samples = timeStretchOLAP(samples: samples, factor: factor)
+            case let .volumedetect(count, sumSq, peak):
+                var newSum = sumSq
+                var newPeak = peak
+                for s in samples {
+                    let d = Double(s)
+                    newSum += d * d
+                    newPeak = max(newPeak, abs(d))
+                }
+                stages[idx] = .volumedetect(
+                    sampleCount: count + samples.count,
+                    sumSquares: newSum,
+                    peakLinear: newPeak
+                )
+
+            case let .atempo(factor, remainder):
+                var combined = remainder
+                combined.append(contentsOf: samples)
+                let (emitted, nextRem) = timeStretchOLAP(samples: combined, factor: factor)
+                stages[idx] = .atempo(factor: factor, remainder: nextRem)
+                samples = emitted
                 scratch = [Float](repeating: 0, count: samples.count)
             }
         }
@@ -288,31 +527,14 @@ public final class AudioDSPProcessor {
         processedFrames += inputFrames
     }
 
-    public func flushSilenceDetectIfNeeded() {
-        let endTime = Double(processedFrames) / sampleRate
-        for stage in stages {
-            if case let .silencedetect(_, minDur, true, start) = stage {
-                let dur = endTime - start
-                if dur >= minDur {
-                    let msg = String(
-                        format: "[silencedetect] silence_start: %.6f | silence_end: %.6f | silence_duration: %.6f\n",
-                        start, endTime, dur
-                    )
-                    FileHandle.standardError.write(Data(msg.utf8))
-                }
-            }
-        }
-    }
-
     // Overlap-Add (OLA) time stretching without pitch shift
-    private func timeStretchOLAP(samples: [Float], factor: Double) -> [Float] {
-        tempoRemainder.append(contentsOf: samples)
+    private func timeStretchOLAP(samples: [Float], factor: Double) -> (emitted: [Float], remainder: [Float]) {
         let windowFrames = 1024
         let synthesisHop = windowFrames / 2
         let analysisHop = max(64, Int((Double(synthesisHop) * factor).rounded()))
-        let totalFrames = tempoRemainder.count / channels
+        let totalFrames = samples.count / channels
         guard totalFrames >= windowFrames else {
-            return []
+            return ([], samples)
         }
 
         var hann = [Float](repeating: 0, count: windowFrames)
@@ -332,7 +554,7 @@ public final class AudioDSPProcessor {
                 let iBase = (inStart + f) * channels
                 let oBase = (outStart + f) * channels
                 for c in 0..<channels {
-                    output[oBase + c] += tempoRemainder[iBase + c] * w
+                    output[oBase + c] += samples[iBase + c] * w
                 }
             }
         }
@@ -347,17 +569,37 @@ public final class AudioDSPProcessor {
         }
 
         let consumedFrames = numGrains * analysisHop
-        let remainingSamples = tempoRemainder.count - consumedFrames * channels
-        if remainingSamples > 0 {
-            tempoRemainder = Array(tempoRemainder.suffix(remainingSamples))
-        } else {
-            tempoRemainder.removeAll(keepingCapacity: true)
+        let remainingSamples = samples.count - consumedFrames * channels
+        let nextRem = remainingSamples > 0 ? Array(samples.suffix(remainingSamples)) : []
+        return (Array(output.prefix(emittedFrames * channels)), nextRem)
+    }
+
+    private func flushOLA(remainder: [Float], factor: Double) -> [Float] {
+        guard !remainder.isEmpty else { return [] }
+        let remFrames = remainder.count / channels
+        let windowFrames = 1024
+        if remFrames >= windowFrames {
+            let (emitted, tail) = timeStretchOLAP(samples: remainder, factor: factor)
+            return emitted + flushOLA(remainder: tail, factor: factor)
         }
-        return Array(output.prefix(emittedFrames * channels))
+        let targetFrames = max(1, Int((Double(remFrames) / factor).rounded()))
+        var out = [Float](repeating: 0, count: targetFrames * channels)
+        for f in 0..<targetFrames {
+            let srcPos = min(Double(remFrames - 1), Double(f) * factor)
+            let f0 = Int(srcPos)
+            let f1 = min(remFrames - 1, f0 + 1)
+            let frac = Float(srcPos - Double(f0))
+            for c in 0..<channels {
+                let s0 = remainder[f0 * channels + c]
+                let s1 = remainder[f1 * channels + c]
+                out[f * channels + c] = s0 + frac * (s1 - s0)
+            }
+        }
+        return out
     }
 
     private enum BiquadKind {
-        case highpass, lowpass, bandpass, peaking
+        case highpass, lowpass, bandpass, bandreject, allpass, peaking, lowshelf, highshelf
     }
 
     private func makeBiquad(kind: BiquadKind, freq: Double, q: Double, gainDB: Double) -> vDSP.Biquad<Float>? {
@@ -389,6 +631,20 @@ public final class AudioDSPProcessor {
             a0 = 1.0 + alpha
             a1 = -2.0 * cosW
             a2 = 1.0 - alpha
+        case .bandreject:
+            b0 = 1.0
+            b1 = -2.0 * cosW
+            b2 = 1.0
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cosW
+            a2 = 1.0 - alpha
+        case .allpass:
+            b0 = 1.0 - alpha
+            b1 = -2.0 * cosW
+            b2 = 1.0 + alpha
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cosW
+            a2 = 1.0 - alpha
         case .peaking:
             let A = pow(10.0, gainDB / 40.0)
             b0 = 1.0 + alpha * A
@@ -397,6 +653,24 @@ public final class AudioDSPProcessor {
             a0 = 1.0 + alpha / A
             a1 = -2.0 * cosW
             a2 = 1.0 - alpha / A
+        case .lowshelf:
+            let A = pow(10.0, gainDB / 40.0)
+            let twoSqrtAAlpha = 2.0 * sqrt(A) * alpha
+            b0 = A * ((A + 1.0) - (A - 1.0) * cosW + twoSqrtAAlpha)
+            b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW)
+            b2 = A * ((A + 1.0) - (A - 1.0) * cosW - twoSqrtAAlpha)
+            a0 = (A + 1.0) + (A - 1.0) * cosW + twoSqrtAAlpha
+            a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW)
+            a2 = (A + 1.0) + (A - 1.0) * cosW - twoSqrtAAlpha
+        case .highshelf:
+            let A = pow(10.0, gainDB / 40.0)
+            let twoSqrtAAlpha = 2.0 * sqrt(A) * alpha
+            b0 = A * ((A + 1.0) + (A - 1.0) * cosW + twoSqrtAAlpha)
+            b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW)
+            b2 = A * ((A + 1.0) + (A - 1.0) * cosW - twoSqrtAAlpha)
+            a0 = (A + 1.0) - (A - 1.0) * cosW + twoSqrtAAlpha
+            a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW)
+            a2 = (A + 1.0) - (A - 1.0) * cosW - twoSqrtAAlpha
         }
 
         let coeffs = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]

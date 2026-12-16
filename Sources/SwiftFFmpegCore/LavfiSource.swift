@@ -5,6 +5,8 @@ import Foundation
 
 public enum LavfiSourceKind: Sendable {
     case testsrc(dimensions: VideoDimensions, fps: Double, duration: Double)
+    case testsrc2(dimensions: VideoDimensions, fps: Double, duration: Double)
+    case smptebars(dimensions: VideoDimensions, fps: Double, duration: Double)
     case rgbtestsrc(dimensions: VideoDimensions, fps: Double, duration: Double)
     case color(rgba: (UInt8, UInt8, UInt8, UInt8), dimensions: VideoDimensions, fps: Double, duration: Double)
     case sine(frequency: Double, sampleRate: Int, channels: Int, duration: Double)
@@ -13,23 +15,14 @@ public enum LavfiSourceKind: Sendable {
 
     public var isVideo: Bool {
         switch self {
-        case .testsrc, .rgbtestsrc, .color: true
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color: true
         case .sine, .anullsrc, .anoisesrc: false
         }
     }
 
     public static func parse(_ spec: String) throws -> LavfiSourceKind {
-        let parts = spec.split(separator: "=", maxSplits: 1)
-        let name = String(parts[0]).lowercased()
-        let argsString = parts.count > 1 ? String(parts[1]) : ""
-
-        var params: [String: String] = [:]
-        for kv in argsString.split(separator: ":") {
-            let pair = kv.split(separator: "=", maxSplits: 1)
-            if pair.count == 2 {
-                params[pair[0].lowercased()] = String(pair[1])
-            }
-        }
+        let (name, argsString) = FilterGraphTokenizer.splitFilterSpec(spec)
+        let params = FilterGraphTokenizer.parseKeyValues(argsString)
 
         let defaultDims = try VideoDimensions(width: 320, height: 240)
         let dims = if let sizeStr = params["size"] ?? params["s"] {
@@ -41,13 +34,17 @@ public enum LavfiSourceKind: Sendable {
         let duration = (params["duration"] ?? params["d"]).flatMap(CLIParser.parseTimestamp) ?? 5.0
 
         switch name {
-        case "testsrc", "testsrc2", "smptebars":
+        case "testsrc":
             return .testsrc(dimensions: dims, fps: fps, duration: duration)
+        case "testsrc2":
+            return .testsrc2(dimensions: dims, fps: fps, duration: duration)
+        case "smptebars":
+            return .smptebars(dimensions: dims, fps: fps, duration: duration)
         case "rgbtestsrc":
             return .rgbtestsrc(dimensions: dims, fps: fps, duration: duration)
         case "color":
             let colorStr = params["color"] ?? params["c"] ?? "black"
-            let rgba = parseColor(colorStr)
+            let rgba = parseColorRGBA(colorStr)
             return .color(rgba: rgba, dimensions: dims, fps: fps, duration: duration)
         case "sine":
             let freq = (params["frequency"] ?? params["f"]).flatMap(Double.init) ?? 440.0
@@ -73,33 +70,6 @@ public enum LavfiSourceKind: Sendable {
         case "mono", "1": 1
         case "stereo", "2": 2
         default: Int(text) ?? 2
-        }
-    }
-
-    private static func parseColor(_ text: String) -> (UInt8, UInt8, UInt8, UInt8) {
-        let lower = text.lowercased()
-        switch lower {
-        case "black": return (0, 0, 0, 255)
-        case "white": return (255, 255, 255, 255)
-        case "red": return (255, 0, 0, 255)
-        case "green": return (0, 255, 0, 255)
-        case "blue": return (0, 0, 255, 255)
-        case "yellow": return (255, 255, 0, 255)
-        case "cyan": return (0, 255, 255, 255)
-        case "magenta": return (255, 0, 255, 255)
-        default:
-            var hex = lower
-            if hex.hasPrefix("#") { hex.removeFirst() }
-            if hex.hasPrefix("0x") { hex.removeFirst(2) }
-            if hex.count == 6, let rgb = UInt32(hex, radix: 16) {
-                return (
-                    UInt8((rgb >> 16) & 0xff),
-                    UInt8((rgb >> 8) & 0xff),
-                    UInt8(rgb & 0xff),
-                    255
-                )
-            }
-            return (0, 0, 0, 255)
         }
     }
 }
@@ -181,6 +151,92 @@ public enum LavfiGenerator {
                 }
             }
 
+        case let .testsrc2(dims, _, _):
+            let w = dims.width
+            let h = dims.height
+            let total = w * h * 4
+            if buffer.count != total { buffer = [UInt8](repeating: 0, count: total) }
+            let boxSize = max(8, min(w, h) / 6)
+            let boxX = (frameIndex * 7) % max(1, w - boxSize)
+            let boxY = (frameIndex * 5) % max(1, h - boxSize)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let idx = (y * w + x) * 4
+                    let isGridLine = (x % 16 == 0) || (y % 16 == 0)
+                    let inMovingBox = x >= boxX && x < boxX + boxSize && y >= boxY && y < boxY + boxSize
+                    if inMovingBox {
+                        buffer[idx + 0] = 240
+                        buffer[idx + 1] = 200
+                        buffer[idx + 2] = 40
+                    } else if isGridLine {
+                        buffer[idx + 0] = 96
+                        buffer[idx + 1] = 96
+                        buffer[idx + 2] = 96
+                    } else {
+                        let r = UInt8((x * 255) / max(1, w - 1))
+                        let g = UInt8((y * 255) / max(1, h - 1))
+                        let b = UInt8(((x + y + frameIndex * 8) * 255) / max(1, w + h))
+                        buffer[idx + 0] = r
+                        buffer[idx + 1] = g
+                        buffer[idx + 2] = b
+                    }
+                    buffer[idx + 3] = 255
+                }
+            }
+
+        case let .smptebars(dims, _, _):
+            let w = dims.width
+            let h = dims.height
+            let total = w * h * 4
+            if buffer.count != total { buffer = [UInt8](repeating: 0, count: total) }
+            let topBars: [(UInt8, UInt8, UInt8)] = [
+                (191, 191, 191), // 75% white
+                (191, 191, 0),   // yellow
+                (0, 191, 191),   // cyan
+                (0, 191, 0),     // green
+                (191, 0, 191),   // magenta
+                (191, 0, 0),     // red
+                (0, 0, 191),     // blue
+            ]
+            let midBars: [(UInt8, UInt8, UInt8)] = [
+                (0, 0, 191),     // blue
+                (19, 19, 19),    // black
+                (191, 0, 191),   // magenta
+                (19, 19, 19),    // black
+                (0, 191, 191),   // cyan
+                (19, 19, 19),    // black
+                (191, 191, 191), // 75% white
+            ]
+            let yMidStart = (h * 2) / 3
+            let yBotStart = (h * 3) / 4
+            for y in 0..<h {
+                for x in 0..<w {
+                    let idx = (y * w + x) * 4
+                    let col: (UInt8, UInt8, UInt8)
+                    if y < yMidStart {
+                        let bar = min(topBars.count - 1, (x * topBars.count) / max(1, w))
+                        col = topBars[bar]
+                    } else if y < yBotStart {
+                        let bar = min(midBars.count - 1, (x * midBars.count) / max(1, w))
+                        col = midBars[bar]
+                    } else {
+                        let seg = (x * 6) / max(1, w)
+                        switch seg {
+                        case 0: col = (0, 33, 76)     // -I
+                        case 1: col = (255, 255, 255) // 100% white
+                        case 2: col = (50, 0, 106)    // +Q
+                        case 3: col = (9, 9, 9)       // -4% PLUGE black
+                        case 4: col = (29, 29, 29)    // +4% PLUGE gray
+                        default: col = (19, 19, 19)   // 0% black
+                        }
+                    }
+                    buffer[idx + 0] = col.0
+                    buffer[idx + 1] = col.1
+                    buffer[idx + 2] = col.2
+                    buffer[idx + 3] = 255
+                }
+            }
+
         case .sine, .anullsrc, .anoisesrc:
             break
         }
@@ -225,7 +281,7 @@ public enum LavfiGenerator {
             }
             return out
 
-        case .testsrc, .rgbtestsrc, .color:
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color:
             return []
         }
     }

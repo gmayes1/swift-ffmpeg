@@ -43,12 +43,13 @@ public enum RawPixelPipeline {
             }
         }
 
+        let hasTimeBounds = job.startTimeSeconds != nil || job.durationSeconds != nil || job.toTimeSeconds != nil
         let needsGeometry = job.outputDimensions != nil
             || inFormat.bytesPerPixelIfPacked == nil
             || outFormat.bytesPerPixelIfPacked == nil
             || (inFormat != outFormat && inFormat.bytesPerPixelIfPacked != outFormat.bytesPerPixelIfPacked && inFormat.bytesPerPixelIfPacked == nil)
 
-        if !needsGeometry && job.inputDimensions == nil && job.videoFilterGraph == nil {
+        if !needsGeometry && !hasTimeBounds && job.inputDimensions == nil && job.videoFilterGraph == nil {
             if let inBpp = inFormat.bytesPerPixelIfPacked,
                let outBpp = outFormat.bytesPerPixelIfPacked,
                inBpp == outBpp {
@@ -67,24 +68,35 @@ public enum RawPixelPipeline {
             throw FFmpegError.missingDimensions
         }
         let dstDims = job.outputDimensions ?? srcDims
+        let fps = job.inputFrameRate ?? 25.0
+        let startFrame = max(0, Int(((job.startTimeSeconds ?? 0.0) * fps).rounded()))
+        var maxFrames = job.maxVideoFrames ?? Int.max
+        if let dur = job.durationSeconds {
+            maxFrames = min(maxFrames, max(0, Int((dur * fps).rounded())))
+        } else if let to = job.toTimeSeconds {
+            let effDur = max(0.0, to - (job.startTimeSeconds ?? 0.0))
+            maxFrames = min(maxFrames, max(0, Int((effDur * fps).rounded())))
+        }
 
         let srcFrameBytes = inFormat.frameByteCount(width: srcDims.width, height: srcDims.height)
         let dstFrameBytes = outFormat.frameByteCount(width: dstDims.width, height: dstDims.height)
 
         var srcBuffer = [UInt8](repeating: 0, count: srcFrameBytes)
         var dstBuffer = [UInt8](repeating: 0, count: dstFrameBytes)
+        var frameIndex = 0
         var framesWritten = 0
 
-        while true {
-            if let limit = job.maxVideoFrames, framesWritten >= limit {
-                break
-            }
+        while framesWritten < maxFrames {
             let bytesRead = try readExact(from: inputFD, into: &srcBuffer)
             if bytesRead == 0 {
                 break
             }
             if bytesRead < srcFrameBytes {
                 throw FFmpegError.incompletePixelData
+            }
+            if frameIndex < startFrame {
+                frameIndex += 1
+                continue
             }
 
             try convertFrame(
@@ -93,10 +105,12 @@ public enum RawPixelPipeline {
                 srcDims: srcDims,
                 dst: &dstBuffer,
                 dstFormat: outFormat,
-                dstDims: dstDims
+                dstDims: dstDims,
+                colorMatrix: job.colorSpace
             )
 
             try writeAll(dstBuffer.span.bytes, to: outputFD)
+            frameIndex += 1
             framesWritten += 1
         }
     }
@@ -245,33 +259,36 @@ public enum RawPixelPipeline {
             let pixelsPerSlice = (pixelCount + workerCount - 1) / workerCount
             nonisolated(unsafe) let srcPtr = source
             nonisolated(unsafe) let dstPtr = destination
-            nonisolated(unsafe) var firstError: vImage_Error = kvImageNoError
+            var sliceErrors = [vImage_Error](repeating: kvImageNoError, count: workerCount)
+            sliceErrors.withUnsafeMutableBufferPointer { errBuf in
+                guard let errBase = errBuf.baseAddress else { return }
+                nonisolated(unsafe) let errPtr = errBase
 
-            DispatchQueue.concurrentPerform(iterations: workerCount) { sliceIndex in
-                let startPixel = sliceIndex * pixelsPerSlice
-                if startPixel >= pixelCount { return }
-                let countPixels = min(pixelsPerSlice, pixelCount - startPixel)
-                let offset = startPixel * 4
-                let sliceBytes = countPixels * 4
-                var perm: [UInt8] = [p0, p1, p2, p3]
-                var srcBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(mutating: srcPtr.advanced(by: offset)),
-                    height: 1,
-                    width: vImagePixelCount(countPixels),
-                    rowBytes: sliceBytes
-                )
-                var dstBuf = vImage_Buffer(
-                    data: dstPtr.advanced(by: offset),
-                    height: 1,
-                    width: vImagePixelCount(countPixels),
-                    rowBytes: sliceBytes
-                )
-                let status = vImagePermuteChannels_ARGB8888(&srcBuf, &dstBuf, &perm, vImage_Flags(kvImageDoNotTile))
-                if status != kvImageNoError && firstError == kvImageNoError {
-                    firstError = status
+                DispatchQueue.concurrentPerform(iterations: workerCount) { sliceIndex in
+                    let startPixel = sliceIndex * pixelsPerSlice
+                    if startPixel >= pixelCount { return }
+                    let countPixels = min(pixelsPerSlice, pixelCount - startPixel)
+                    let offset = startPixel * 4
+                    let sliceBytes = countPixels * 4
+                    var perm: [UInt8] = [p0, p1, p2, p3]
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: srcPtr.advanced(by: offset)),
+                        height: 1,
+                        width: vImagePixelCount(countPixels),
+                        rowBytes: sliceBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstPtr.advanced(by: offset),
+                        height: 1,
+                        width: vImagePixelCount(countPixels),
+                        rowBytes: sliceBytes
+                    )
+                    errPtr[sliceIndex] = vImagePermuteChannels_ARGB8888(&srcBuf, &dstBuf, &perm, vImage_Flags(kvImageDoNotTile))
                 }
             }
-            guard firstError == kvImageNoError else { throw .vImageError(firstError) }
+            if let firstError = sliceErrors.first(where: { $0 != kvImageNoError }) {
+                throw .vImageError(firstError)
+            }
         } else if bytesPerPixel == 3, let map = permute3 {
             var perm: [UInt8] = [map[0], map[1], map[2]]
             var srcBuf = vImage_Buffer(
@@ -301,8 +318,10 @@ public enum RawPixelPipeline {
         srcDims: VideoDimensions,
         dst: inout [UInt8],
         dstFormat: RawPixelFormat,
-        dstDims: VideoDimensions
+        dstDims: VideoDimensions,
+        colorMatrix: VideoColorMatrix? = nil
     ) throws {
+        let resolvedMatrix = colorMatrix ?? (max(srcDims.width, dstDims.width) >= 1280 ? .bt709 : .bt601)
         // Intermediate RGBA8888 conversion if geometry changes or formats aren't directly packed-equivalent
         if srcDims == dstDims,
            let sb = srcFormat.bytesPerPixelIfPacked,
@@ -331,7 +350,7 @@ public enum RawPixelPipeline {
 
         // Normalize source to RGBA8888 PixelBuffer
         let srcRGBA = vImage.PixelBuffer<vImage.Interleaved8x4>(width: srcDims.width, height: srcDims.height)
-        try decodeToRGBA8888(src: src, format: srcFormat, dims: srcDims, into: srcRGBA)
+        try decodeToRGBA8888(src: src, format: srcFormat, dims: srcDims, into: srcRGBA, colorMatrix: resolvedMatrix)
 
         let workingRGBA: vImage.PixelBuffer<vImage.Interleaved8x4>
         if srcDims != dstDims {
@@ -342,14 +361,15 @@ public enum RawPixelPipeline {
             workingRGBA = srcRGBA
         }
 
-        try encodeFromRGBA8888(workingRGBA, to: dstFormat, dims: dstDims, dst: &dst)
+        try encodeFromRGBA8888(workingRGBA, to: dstFormat, dims: dstDims, dst: &dst, colorMatrix: resolvedMatrix)
     }
 
     private static func decodeToRGBA8888(
         src: Span<UInt8>,
         format: RawPixelFormat,
         dims: VideoDimensions,
-        into dest: vImage.PixelBuffer<vImage.Interleaved8x4>
+        into dest: vImage.PixelBuffer<vImage.Interleaved8x4>,
+        colorMatrix: VideoColorMatrix
     ) throws {
         let w = dims.width
         let h = dims.height
@@ -414,7 +434,7 @@ public enum RawPixelPipeline {
                 var yBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base), height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w)
                 var uBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base.advanced(by: yCount)), height: vImagePixelCount(uvH), width: vImagePixelCount(uvW), rowBytes: uvW)
                 var vBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base.advanced(by: yCount + uvCount)), height: vImagePixelCount(uvH), width: vImagePixelCount(uvW), rowBytes: uvW)
-                var info = makeYpCbCrToARGBInfo(ypCbCrType: kvImage420Yp8_Cb8_Cr8)
+                var info = makeYpCbCrToARGBInfo(ypCbCrType: kvImage420Yp8_Cb8_Cr8, colorMatrix: colorMatrix)
                 var err = kvImageNoError
                 dest.withUnsafeVImageBuffer { dstBuf in
                     var mutableDst = dstBuf
@@ -427,7 +447,7 @@ public enum RawPixelPipeline {
                 let uvH = h / 2
                 var yBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base), height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w)
                 var uvBuf = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base.advanced(by: yCount)), height: vImagePixelCount(uvH), width: vImagePixelCount(w / 2), rowBytes: w)
-                var info = makeYpCbCrToARGBInfo(ypCbCrType: kvImage420Yp8_CbCr8)
+                var info = makeYpCbCrToARGBInfo(ypCbCrType: kvImage420Yp8_CbCr8, colorMatrix: colorMatrix)
                 var err = kvImageNoError
                 dest.withUnsafeVImageBuffer { dstBuf in
                     var mutableDst = dstBuf
@@ -443,7 +463,8 @@ public enum RawPixelPipeline {
         _ source: vImage.PixelBuffer<vImage.Interleaved8x4>,
         to format: RawPixelFormat,
         dims: VideoDimensions,
-        dst: inout [UInt8]
+        dst: inout [UInt8],
+        colorMatrix: VideoColorMatrix
     ) throws {
         let w = dims.width
         let h = dims.height
@@ -495,7 +516,7 @@ public enum RawPixelPipeline {
                 var yBuf = vImage_Buffer(data: base, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w)
                 var uBuf = vImage_Buffer(data: base.advanced(by: yCount), height: vImagePixelCount(uvH), width: vImagePixelCount(uvW), rowBytes: uvW)
                 var vBuf = vImage_Buffer(data: base.advanced(by: yCount + uvCount), height: vImagePixelCount(uvH), width: vImagePixelCount(uvW), rowBytes: uvW)
-                var info = makeARGBToYpCbCrInfo(ypCbCrType: kvImage420Yp8_Cb8_Cr8)
+                var info = makeARGBToYpCbCrInfo(ypCbCrType: kvImage420Yp8_Cb8_Cr8, colorMatrix: colorMatrix)
                 var err = kvImageNoError
                 source.withUnsafeVImageBuffer { srcBuf in
                     var mutableSrc = srcBuf
@@ -508,7 +529,7 @@ public enum RawPixelPipeline {
                 let uvH = h / 2
                 var yBuf = vImage_Buffer(data: base, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w)
                 var uvBuf = vImage_Buffer(data: base.advanced(by: yCount), height: vImagePixelCount(uvH), width: vImagePixelCount(w / 2), rowBytes: w)
-                var info = makeARGBToYpCbCrInfo(ypCbCrType: kvImage420Yp8_CbCr8)
+                var info = makeARGBToYpCbCrInfo(ypCbCrType: kvImage420Yp8_CbCr8, colorMatrix: colorMatrix)
                 var err = kvImageNoError
                 source.withUnsafeVImageBuffer { srcBuf in
                     var mutableSrc = srcBuf
@@ -522,7 +543,7 @@ public enum RawPixelPipeline {
 
     // MARK: - Helpers
 
-    private static func makeYpCbCrToARGBInfo(ypCbCrType: vImageYpCbCrType) -> vImage_YpCbCrToARGB {
+    private static func makeYpCbCrToARGBInfo(ypCbCrType: vImageYpCbCrType, colorMatrix: VideoColorMatrix) -> vImage_YpCbCrToARGB {
         var pixelRange = vImage_YpCbCrPixelRange(
             Yp_bias: 16,
             CbCr_bias: 128,
@@ -533,13 +554,24 @@ public enum RawPixelPipeline {
             CbCrMax: 255,
             CbCrMin: 0
         )
-        var matrix = vImage_YpCbCrToARGBMatrix(
-            Yp: 1.16438356,
-            Cr_R: 1.59602678,
-            Cr_G: -0.81296764,
-            Cb_G: -0.39176229,
-            Cb_B: 2.01723214
-        )
+        var matrix: vImage_YpCbCrToARGBMatrix = switch colorMatrix {
+        case .bt709:
+            vImage_YpCbCrToARGBMatrix(
+                Yp: 1.16438356,
+                Cr_R: 1.79274107,
+                Cr_G: -0.53290933,
+                Cb_G: -0.21324861,
+                Cb_B: 2.11240179
+            )
+        case .bt601:
+            vImage_YpCbCrToARGBMatrix(
+                Yp: 1.16438356,
+                Cr_R: 1.59602678,
+                Cr_G: -0.81296764,
+                Cb_G: -0.39176229,
+                Cb_B: 2.01723214
+            )
+        }
         var info = vImage_YpCbCrToARGB()
         vImageConvert_YpCbCrToARGB_GenerateConversion(
             &matrix,
@@ -552,7 +584,7 @@ public enum RawPixelPipeline {
         return info
     }
 
-    private static func makeARGBToYpCbCrInfo(ypCbCrType: vImageYpCbCrType) -> vImage_ARGBToYpCbCr {
+    private static func makeARGBToYpCbCrInfo(ypCbCrType: vImageYpCbCrType, colorMatrix: VideoColorMatrix) -> vImage_ARGBToYpCbCr {
         var pixelRange = vImage_YpCbCrPixelRange(
             Yp_bias: 16,
             CbCr_bias: 128,
@@ -563,7 +595,10 @@ public enum RawPixelPipeline {
             CbCrMax: 255,
             CbCrMin: 0
         )
-        var matrix = vImage_ARGBToYpCbCrMatrix.itu_R_601_4
+        var matrix: vImage_ARGBToYpCbCrMatrix = switch colorMatrix {
+        case .bt709: .itu_R_709_2
+        case .bt601: .itu_R_601_4
+        }
         var info = vImage_ARGBToYpCbCr()
         vImageConvert_ARGBToYpCbCr_GenerateConversion(
             &matrix,
@@ -651,7 +686,7 @@ public enum RawPixelPipeline {
                 permissions: [.ownerReadWrite, .groupRead, .otherRead]
             )
         } catch let errno as Errno where errno == .fileExists {
-            throw .outputAlreadyExists(path)
+            throw overwrite == false ? .outputCancelledExisting(path) : .outputAlreadyExists(path)
         } catch {
             throw .ioError(operation: "open output", errno: error as? Errno ?? .ioError)
         }

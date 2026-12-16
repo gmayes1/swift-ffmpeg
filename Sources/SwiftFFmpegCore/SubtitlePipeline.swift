@@ -146,18 +146,112 @@ public enum SubtitlePipeline {
         }
 
         let rendered = SubtitleDocument.render(cues, format: outExt)
-        if job.outputPath == "-" || job.outputPath == "pipe:1" {
+        guard let dest = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: true) else {
             FileHandle.standardOutput.write(Data(rendered.utf8))
             return
         }
-        if FileManager.default.fileExists(atPath: job.outputPath) {
-            switch job.overwriteExisting {
-            case false: return
-            case nil: throw FFmpegError.outputAlreadyExists(job.outputPath)
-            case true: break
-            }
+        try await OutputStaging.stageAndPublish(to: dest, overwrite: job.overwriteExisting) { staged in
+            try Data(rendered.utf8).write(to: staged, options: .atomic)
         }
-        try Data(rendered.utf8).write(to: URL(filePath: job.outputPath), options: .atomic)
+    }
+
+    public static func makeTx3gFormatDescription() -> CMFormatDescription? {
+        let extensions: [CFString: Any] = [
+            kCMTextFormatDescriptionExtension_DisplayFlags: NSNumber(value: Int32(0)),
+            kCMTextFormatDescriptionExtension_BackgroundColor: [
+                kCMTextFormatDescriptionColor_Red: NSNumber(value: UInt8(0)),
+                kCMTextFormatDescriptionColor_Green: NSNumber(value: UInt8(0)),
+                kCMTextFormatDescriptionColor_Blue: NSNumber(value: UInt8(0)),
+                kCMTextFormatDescriptionColor_Alpha: NSNumber(value: UInt8(0)),
+            ] as CFDictionary,
+            kCMTextFormatDescriptionExtension_DefaultTextBox: [
+                kCMTextFormatDescriptionRect_Top: NSNumber(value: Int16(0)),
+                kCMTextFormatDescriptionRect_Left: NSNumber(value: Int16(0)),
+                kCMTextFormatDescriptionRect_Bottom: NSNumber(value: Int16(100)),
+                kCMTextFormatDescriptionRect_Right: NSNumber(value: Int16(640)),
+            ] as CFDictionary,
+            kCMTextFormatDescriptionExtension_DefaultStyle: [
+                kCMTextFormatDescriptionStyle_StartChar: NSNumber(value: UInt16(0)),
+                kCMTextFormatDescriptionStyle_EndChar: NSNumber(value: UInt16(0)),
+                kCMTextFormatDescriptionStyle_Font: NSNumber(value: UInt16(1)),
+                kCMTextFormatDescriptionStyle_FontFace: NSNumber(value: UInt8(0)),
+                kCMTextFormatDescriptionStyle_FontSize: NSNumber(value: UInt8(18)),
+                kCMTextFormatDescriptionStyle_ForegroundColor: [
+                    kCMTextFormatDescriptionColor_Red: NSNumber(value: UInt8(255)),
+                    kCMTextFormatDescriptionColor_Green: NSNumber(value: UInt8(255)),
+                    kCMTextFormatDescriptionColor_Blue: NSNumber(value: UInt8(255)),
+                    kCMTextFormatDescriptionColor_Alpha: NSNumber(value: UInt8(255)),
+                ] as CFDictionary,
+            ] as CFDictionary,
+            kCMTextFormatDescriptionExtension_FontTable: [
+                "1": "Sans-Serif",
+            ] as CFDictionary,
+            kCMTextFormatDescriptionExtension_HorizontalJustification: NSNumber(value: Int8(1)),
+            kCMTextFormatDescriptionExtension_VerticalJustification: NSNumber(value: Int8(-1)),
+        ]
+        var desc: CMFormatDescription?
+        CMFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            mediaType: kCMMediaType_Text,
+            mediaSubType: kCMTextFormatType_3GText,
+            extensions: extensions as CFDictionary,
+            formatDescriptionOut: &desc
+        )
+        return desc
+    }
+
+    public static func makeTx3gSampleBuffer(
+        text: String,
+        startSeconds: Double,
+        endSeconds: Double,
+        formatDescription: CMFormatDescription
+    ) -> CMReadySampleBuffer<CMSampleBuffer.DynamicContent>? {
+        let utf8 = Array(text.utf8)
+        let len = min(Int(UInt16.max), utf8.count)
+        var payload = Data(capacity: 2 + len)
+        payload.append(UInt8((len >> 8) & 0xff))
+        payload.append(UInt8(len & 0xff))
+        payload.append(contentsOf: utf8.prefix(len))
+
+        var block: CMBlockBuffer?
+        let total = payload.count
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: total,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: total,
+            flags: 0,
+            blockBufferOut: &block
+        ) == noErr, let block else { return nil }
+
+        let copyStatus = payload.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: total)
+        }
+        guard copyStatus == noErr else { return nil }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(seconds: max(0.1, endSeconds - startSeconds), preferredTimescale: 600),
+            presentationTimeStamp: CMTime(seconds: max(0.0, startSeconds), preferredTimescale: 600),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = total
+        var sb: CMSampleBuffer?
+        guard CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block,
+            formatDescription: formatDescription,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sb
+        ) == noErr, let sb else { return nil }
+        return CMReadySampleBuffer(unsafeBuffer: sb)
     }
 
     private static func extractSubtitlesFromContainer(url: URL) async throws -> [SubtitleCue] {
@@ -197,6 +291,7 @@ public enum SubtitlePipeline {
                 cues.append(SubtitleCue(startSeconds: start, endSeconds: end, text: text))
             }
         }
+        try AssetReaderGuard.verifyCompleted(reader, context: "subtitle extraction")
         return cues
     }
 }

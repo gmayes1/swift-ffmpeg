@@ -5,54 +5,142 @@ import CoreVideo
 import Foundation
 import System
 
-public enum FilterComplexOp: Sendable {
-    case overlay(x: Int, y: Int)
-    case hstack(inputs: Int)
-    case vstack(inputs: Int)
-    case concat(inputs: Int, hasVideo: Bool, hasAudio: Bool)
-    case amix(inputs: Int)
+public struct FilterComplexGraph: Sendable {
+    public enum MixDuration: Sendable {
+        case longest
+        case shortest
+        case first
+    }
 
-    public static func parse(_ graph: String) throws -> FilterComplexOp {
-        // Strip optional [0:v][1:v] pad labels and trailing [out] label
-        var body = graph.trimmingCharacters(in: .whitespaces)
-        while body.hasPrefix("["), let close = body.firstIndex(of: "]") {
-            body = String(body[body.index(after: close)...]).trimmingCharacters(in: .whitespaces)
-        }
-        if let open = body.lastIndex(of: "["), body.hasSuffix("]") {
-            body = String(body[..<open]).trimmingCharacters(in: .whitespaces)
+    public enum NodeOp: Sendable {
+        case videoFilter([VideoFilter])
+        case audioFilter([AudioFilter])
+        case overlay(xExpr: FilterExpr, yExpr: FilterExpr, enableExpr: FilterExpr?, shortest: Bool)
+        case hstack(inputs: Int, shortest: Bool)
+        case vstack(inputs: Int, shortest: Bool)
+        case concat(inputs: Int, hasVideo: Bool, hasAudio: Bool)
+        case amix(inputs: Int, duration: MixDuration)
+    }
+
+    public struct Node: Sendable {
+        public let inputPads: [String]
+        public let op: NodeOp
+        public let outputPads: [String]
+    }
+
+    public let nodes: [Node]
+
+    public static func parse(_ graph: String) throws -> FilterComplexGraph {
+        let chains = FilterGraphTokenizer.splitTopLevel(graph, delimiter: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !chains.isEmpty else {
+            throw FFmpegError.invalidArguments("Empty -filter_complex expression")
         }
 
-        let parts = body.split(separator: "=", maxSplits: 1)
-        let name = String(parts[0]).lowercased()
-        let argStr = parts.count > 1 ? String(parts[1]) : ""
+        var nodes: [Node] = []
+        var autoPadCounter = 0
 
-        var kv: [String: String] = [:]
-        for item in argStr.split(separator: ":") {
-            let pair = item.split(separator: "=", maxSplits: 1)
-            if pair.count == 2 { kv[pair[0].lowercased()] = String(pair[1]) }
+        for chain in chains {
+            var remaining = chain
+            var chainInputs: [String] = []
+            while remaining.hasPrefix("["), let close = remaining.firstIndex(of: "]") {
+                let pad = String(remaining[remaining.index(after: remaining.startIndex)..<close])
+                    .trimmingCharacters(in: .whitespaces)
+                chainInputs.append(pad)
+                remaining = String(remaining[remaining.index(after: close)...])
+                    .trimmingCharacters(in: .whitespaces)
+            }
+
+            var chainOutputs: [String] = []
+            while remaining.hasSuffix("]") {
+                // Ensure the trailing '[' matches a pad label rather than inside quotes/parens
+                guard let open = remaining.lastIndex(of: "[") else { break }
+                let between = String(remaining[remaining.index(after: open)..<remaining.index(before: remaining.endIndex)])
+                if between.contains("]") || between.contains("=") { break }
+                chainOutputs.insert(between.trimmingCharacters(in: .whitespaces), at: 0)
+                remaining = String(remaining[..<open]).trimmingCharacters(in: .whitespaces)
+            }
+
+            let filterItems = FilterGraphTokenizer.splitTopLevel(remaining, delimiter: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !filterItems.isEmpty else {
+                throw FFmpegError.unsupportedFilter("Empty chain '\(chain)'")
+            }
+
+            var prevPad: String?
+            for (idx, item) in filterItems.enumerated() {
+                let isFirst = (idx == 0)
+                let isLast = (idx == filterItems.count - 1)
+                let inPads = isFirst ? chainInputs : (prevPad.map { [$0] } ?? [])
+                let outPads: [String]
+                if isLast {
+                    outPads = chainOutputs
+                } else {
+                    autoPadCounter += 1
+                    let gen = "__fc_tmp_\(autoPadCounter)"
+                    outPads = [gen]
+                    prevPad = gen
+                }
+
+                let op = try parseSingleOp(item)
+                nodes.append(Node(inputPads: inPads, op: op, outputPads: outPads))
+            }
         }
+
+        return FilterComplexGraph(nodes: nodes)
+    }
+
+    private static func parseSingleOp(_ item: String) throws -> NodeOp {
+        let (name, argStr) = FilterGraphTokenizer.splitFilterSpec(item)
+        let (positional, kv) = FilterGraphTokenizer.parseArgs(argStr)
 
         switch name {
         case "overlay":
-            let positional = argStr.split(separator: ":").map(String.init)
-            let x = kv["x"].flatMap(Int.init) ?? (positional.count > 0 ? Int(positional[0]) : nil) ?? 0
-            let y = kv["y"].flatMap(Int.init) ?? (positional.count > 1 ? Int(positional[1]) : nil) ?? 0
-            return .overlay(x: x, y: y)
+            let xRaw = kv["x"] ?? (positional.count > 0 ? positional[0] : "0")
+            let yRaw = kv["y"] ?? (positional.count > 1 ? positional[1] : "0")
+            let enableRaw = kv["enable"]
+            let shortest = (kv["shortest"] == "1" || kv["shortest"] == "true")
+            return .overlay(
+                xExpr: try FilterExpr.parse(xRaw),
+                yExpr: try FilterExpr.parse(yRaw),
+                enableExpr: try enableRaw.map(FilterExpr.parse),
+                shortest: shortest
+            )
+
         case "hstack":
             let n = kv["inputs"].flatMap(Int.init) ?? 2
-            return .hstack(inputs: max(2, n))
+            let shortest = (kv["shortest"] == "1" || kv["shortest"] == "true")
+            return .hstack(inputs: max(2, n), shortest: shortest)
+
         case "vstack":
             let n = kv["inputs"].flatMap(Int.init) ?? 2
-            return .vstack(inputs: max(2, n))
+            let shortest = (kv["shortest"] == "1" || kv["shortest"] == "true")
+            return .vstack(inputs: max(2, n), shortest: shortest)
+
         case "concat":
             let n = kv["n"].flatMap(Int.init) ?? 2
             let v = (kv["v"].flatMap(Int.init) ?? 1) > 0
             let a = (kv["a"].flatMap(Int.init) ?? 0) > 0
             return .concat(inputs: max(2, n), hasVideo: v, hasAudio: a)
+
         case "amix":
             let n = kv["inputs"].flatMap(Int.init) ?? 2
-            return .amix(inputs: max(2, n))
+            let dur: MixDuration = switch kv["duration"]?.lowercased() {
+            case "shortest": .shortest
+            case "first": .first
+            default: .longest
+            }
+            return .amix(inputs: max(2, n), duration: dur)
+
         default:
+            if let vf = try? VideoFilter.parseChain(item), !vf.isEmpty {
+                return .videoFilter(vf)
+            }
+            if let af = try? AudioFilter.parseChain(item), !af.isEmpty {
+                return .audioFilter(af)
+            }
             throw FFmpegError.unsupportedFilter("filter_complex '\(name)'")
         }
     }
@@ -60,289 +148,410 @@ public enum FilterComplexOp: Sendable {
 
 public enum FilterComplexPipeline {
     public static func run(job: TranscodeJob) async throws {
-        guard let graph = job.filterComplex else {
+        guard let graphSpec = job.filterComplex else {
             throw FFmpegError.invalidArguments("Missing -filter_complex expression")
         }
-        let op = try FilterComplexOp.parse(graph)
+        let graph = try FilterComplexGraph.parse(graphSpec)
 
-        switch op {
-        case let .overlay(x, y):
-            try await runOverlay(job: job, x: x, y: y)
-        case let .hstack(count):
-            try await runStack(job: job, count: count, horizontal: true)
-        case let .vstack(count):
-            try await runStack(job: job, count: count, horizontal: false)
-        case let .concat(count, hasVideo, hasAudio):
-            try await runConcat(job: job, count: count, hasVideo: hasVideo, hasAudio: hasAudio)
-        case let .amix(count):
-            try await runAmix(job: job, count: count)
-        }
+        let normalizedScope = try await TranscodePipeline.NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { normalizedScope.cleanup() }
+        var normJob = job
+        normJob.inputs = normalizedScope.inputs
+
+        try await executeGraph(graph, job: normJob)
     }
 
-    // MARK: - Video Frame Helpers (works for lavfi, image files, and container assets)
+    // MARK: - Streaming Video Puller
 
-    private struct LoadedVideoFrames {
-        let frames: [vImage.PixelBuffer<vImage.Interleaved8x4>]
-        let fps: Double
+    private protocol VideoFramePuller: AnyObject {
+        var width: Int { get }
+        var height: Int { get }
+        var fps: Double { get }
+        var isSingleStaticImage: Bool { get }
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)?
+        func verifyCompleted() throws
+    }
+
+    private final class LavfiVideoPuller: VideoFramePuller {
         let width: Int
         let height: Int
-    }
+        let fps: Double
+        let isSingleStaticImage = false
+        private let src: LavfiSourceKind
+        private let totalFrames: Int
+        private var index = 0
+        private var rgbaBytes = [UInt8]()
 
-    private static func loadBGRAFrames(for input: InputSpec, maxFrames: Int?) async throws -> LoadedVideoFrames {
-        if input.format == "lavfi" {
-            let src = try LavfiSourceKind.parse(input.path)
-            guard case let .testsrc(dims, fps, dur) = src else {
-                switch src {
-                case let .rgbtestsrc(dims, fps, dur), let .color(_, dims, fps, dur):
-                    return renderLavfiFrames(src: src, dims: dims, fps: fps, dur: dur, maxFrames: maxFrames)
-                default:
-                    throw FFmpegError.mediaFailure("lavfi source '\(input.path)' is not a video source.")
-                }
-            }
-            return renderLavfiFrames(src: src, dims: dims, fps: fps, dur: dur, maxFrames: maxFrames)
+        init(src: LavfiSourceKind, dims: VideoDimensions, fps: Double, duration: Double, maxFrames: Int?) {
+            self.src = src
+            self.width = dims.width
+            self.height = dims.height
+            self.fps = fps
+            self.totalFrames = min(maxFrames ?? Int.max, max(1, Int((fps * duration).rounded())))
         }
 
-        let ext = URL(filePath: input.path).pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "bmp", "ppm", "pgm", "pam", "gif", "tiff", "tif", "heic"].contains(ext) {
-            let frames = try ImageFormatPipeline.decodeImageFramesBGRA(url: URL(filePath: input.path))
-            let fps = input.frameRate ?? 25.0
-            let first = frames.first ?? vImage.PixelBuffer<vImage.Interleaved8x4>(width: 2, height: 2)
-            return LoadedVideoFrames(frames: frames, fps: fps, width: first.width, height: first.height)
-        }
-
-        let asset = AVURLAsset(url: RemuxPipeline.makeAssetURL(from: input.path))
-        let tracks = try await asset.load(.tracks)
-        guard let vTrack = tracks.first(where: { $0.mediaType == .video }) else {
-            throw FFmpegError.noMatchingStream("0:v:0")
-        }
-        let (naturalSize, nominalFPS) = try await vTrack.load(.naturalSize, .nominalFrameRate)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: vTrack, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-        let provider = reader.outputProvider(for: output)
-        try reader.start()
-
-        var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-        let processor = VideoFilterProcessor(filters: [])
-        while let sample = try await provider.next() {
-            if let maxFrames, frames.count >= maxFrames { break }
-            sample.withUnsafeSampleBuffer { cmBuf in
-                guard let pb = CMSampleBufferGetImageBuffer(cmBuf) else { return }
-                frames.append(processor.processBGRA(pb))
-            }
-        }
-        return LoadedVideoFrames(
-            frames: frames,
-            fps: input.frameRate ?? (nominalFPS > 0 ? Double(nominalFPS) : 30.0),
-            width: max(1, Int(naturalSize.width.rounded())),
-            height: max(1, Int(naturalSize.height.rounded()))
-        )
-    }
-
-    private static func renderLavfiFrames(
-        src: LavfiSourceKind,
-        dims: VideoDimensions,
-        fps: Double,
-        dur: Double,
-        maxFrames: Int?
-    ) -> LoadedVideoFrames {
-        let total = min(maxFrames ?? Int.max, max(1, Int((fps * dur).rounded())))
-        var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-        frames.reserveCapacity(total)
-        var rgbaBytes = [UInt8]()
-        for idx in 0..<total {
-            LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: idx, into: &rgbaBytes)
-            let bgra = vImage.PixelBuffer<vImage.Interleaved8x4>(width: dims.width, height: dims.height)
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard index < totalFrames else { return nil }
+            LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: index, into: &rgbaBytes)
+            let bgra = vImage.PixelBuffer<vImage.Interleaved8x4>(width: width, height: height)
             rgbaBytes.withUnsafeBytes { raw in
                 guard let ptr = raw.baseAddress else { return }
-                let rgbaView = vImage.PixelBuffer<vImage.Interleaved8x4>(
+                let view = vImage.PixelBuffer<vImage.Interleaved8x4>(
                     data: UnsafeMutableRawPointer(mutating: ptr),
-                    width: dims.width,
-                    height: dims.height,
-                    byteCountPerRow: dims.width * 4,
+                    width: width,
+                    height: height,
+                    byteCountPerRow: width * 4,
                     pixelFormat: vImage.Interleaved8x4.self
                 )
-                rgbaView.permuteChannels(to: (2, 1, 0, 3), destination: bgra)
+                view.permuteChannels(to: (2, 1, 0, 3), destination: bgra)
             }
-            frames.append(bgra)
+            let pts = Double(index) / fps
+            index += 1
+            return (bgra, pts)
         }
-        return LoadedVideoFrames(frames: frames, fps: fps, width: dims.width, height: dims.height)
+
+        func verifyCompleted() throws {}
     }
 
-    private static func writeCompositeVideo(
-        frames: [vImage.PixelBuffer<vImage.Interleaved8x4>],
-        fps: Double,
-        job: TranscodeJob
-    ) async throws {
-        guard let first = frames.first else {
-            throw FFmpegError.mediaFailure("No video frames produced by -filter_complex.")
-        }
-        let outExt = (job.outputFormat ?? URL(filePath: job.outputPath).pathExtension).lowercased()
-        let extraFilters = try VideoFilter.parseChain(job.videoFilterGraph)
-        let processor = VideoFilterProcessor(filters: extraFilters, explicitOutputSize: job.outputDimensions)
+    private final class StaticImagePuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage: Bool
+        private let frames: [vImage.PixelBuffer<vImage.Interleaved8x4>]
+        private let maxTotalFrames: Int?
+        private var index = 0
 
-        if ["png", "jpg", "jpeg", "bmp", "ppm", "pgm", "pam", "gif", "tiff", "tif", "heic"].contains(outExt) {
-            if outExt == "gif" && frames.count > 1 && !job.outputPath.contains("%") {
-                let processed = frames.enumerated().map { idx, f in
-                    processor.processBuffer(f, timeSeconds: Double(idx) / fps)
-                }
-                let data = try ImageFormatPipeline.encodeAnimatedGIF(framesBGRA: processed, fps: fps)
-                try data.write(to: URL(filePath: job.outputPath), options: .atomic)
-                return
-            }
-            let processed = processor.processBuffer(first, timeSeconds: 0)
-            let data = try processor.encodeImage(from: processed, formatExtension: outExt)
-            try data.write(to: URL(filePath: job.outputPath), options: .atomic)
-            return
-        }
-
-        if outExt == "rawvideo" {
-            let outFormat = job.outputPixelFormat ?? .rgba
-            let outDims = try VideoDimensions(width: first.width, height: first.height)
-            let targetDims = processor.outputDimensions(for: outDims)
-            let fd = try openOutputFile(path: job.outputPath, overwrite: job.overwriteExisting)
-            defer { if job.outputPath != "-" && job.outputPath != "pipe:1" { try? fd.close() } }
-
-            var bgraBytes = [UInt8](repeating: 0, count: targetDims.width * targetDims.height * 4)
-            var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: targetDims.width, height: targetDims.height))
-            for (idx, f) in frames.enumerated() {
-                if let maxF = job.maxVideoFrames, idx >= maxF { break }
-                let processed = processor.processBuffer(f, timeSeconds: Double(idx) / fps)
-                copyBGRAPixelBuffer(processed, into: &bgraBytes, width: targetDims.width, height: targetDims.height)
-                try RawPixelPipeline.convertFrame(
-                    src: bgraBytes.span, srcFormat: .bgra, srcDims: targetDims,
-                    dst: &outBytes, dstFormat: outFormat, dstDims: targetDims
-                )
-                try RawPixelPipeline.writeAll(outBytes.span.bytes, to: fd)
-            }
-            return
-        }
-
-        let destination = URL(filePath: job.outputPath)
-        let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
-        let outDims = processor.outputDimensions(for: try VideoDimensions(width: first.width, height: first.height))
-        let avCodec = try TranscodePipeline.resolveAVVideoCodecType(job.videoCodec ?? "h264")
-
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
-            let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
-            var settings: [String: any Sendable] = [
-                AVVideoCodecKey: avCodec,
-                AVVideoWidthKey: outDims.width,
-                AVVideoHeightKey: outDims.height,
-            ]
-            if let bps = job.videoBitrate {
-                settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: bps]
-            }
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-            let attrs = TranscodePipeline.makePixelBufferAttributes(width: outDims.width, height: outDims.height)
-            let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attrs)
-            try writer.start()
-            writer.startSession(atSourceTime: .zero)
-
-            let timescale: Int32 = 60_000
-            let step = Int64((Double(timescale) / fps).rounded())
-            for (idx, f) in frames.enumerated() {
-                if let maxF = job.maxVideoFrames, idx >= maxF { break }
-                let processed = processor.processBuffer(f, timeSeconds: Double(idx) / fps)
-                let mutablePB = try TranscodePipeline.makeMutablePixelBuffer(width: outDims.width, height: outDims.height)
-                mutablePB.withUnsafeBuffer { dstBuf in
-                    processor.render(processed, into: dstBuf)
-                }
-                let ro = CVReadOnlyPixelBuffer(mutablePB)
-                try await receiver.append(ro, with: CMTime(value: Int64(idx) * step, timescale: timescale))
-            }
-            receiver.finish()
-            await writer.finishWriting()
-            if writer.status == .failed {
-                throw writer.error ?? FFmpegError.mediaFailure("AVAssetWriter failed in filter_complex.")
+        init(frames: [vImage.PixelBuffer<vImage.Interleaved8x4>], fps: Double, duration: Double?, loop: Int?) {
+            self.frames = frames
+            self.fps = fps
+            self.width = frames.first?.width ?? 2
+            self.height = frames.first?.height ?? 2
+            self.isSingleStaticImage = (frames.count == 1)
+            if let duration {
+                self.maxTotalFrames = max(1, Int((duration * fps).rounded()))
+            } else if let loop, loop > 0 {
+                self.maxTotalFrames = frames.count * (loop + 1)
+            } else if loop == -1 {
+                self.maxTotalFrames = nil
+            } else {
+                self.maxTotalFrames = frames.count
             }
         }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard !frames.isEmpty else { return nil }
+            if let maxTotal = maxTotalFrames, index >= maxTotal {
+                return nil
+            }
+            let frame = frames[index % frames.count]
+            let pts = Double(index) / fps
+            index += 1
+            return (frame, pts)
+        }
+
+        func verifyCompleted() throws {}
     }
 
-    // MARK: - Filter Implementations
+    private final class AssetVideoPuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
 
-    private static func runOverlay(job: TranscodeJob, x: Int, y: Int) async throws {
-        guard job.inputs.count >= 2 else {
-            throw FFmpegError.invalidArguments("overlay requires at least 2 inputs")
+        private let asset: AVURLAsset
+        private let track: AVAssetTrack
+        private let input: InputSpec
+        private let timeRange: CMTimeRange?
+        private let processor = VideoFilterProcessor(filters: [])
+        private var currentReader: AVAssetReader?
+        private var currentProvider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>?
+        private var ring: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+        private let maxBufferCapacity = 8
+        private var loopsCompleted = 0
+        private var loopTimeOffset = 0.0
+        private var lastFramePTS = 0.0
+        private var finished = false
+
+        static func open(input: InputSpec, streamIndex: Int) async throws -> AssetVideoPuller {
+            let asset = AVURLAsset(
+                url: RemuxPipeline.makeAssetURL(from: input.path),
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+            )
+            let tracks = try await asset.load(.tracks)
+            let vTracks = tracks.filter { $0.mediaType == .video }
+            guard streamIndex < vTracks.count else {
+                throw FFmpegError.noMatchingStream("v:\(streamIndex)")
+            }
+            let track = vTracks[streamIndex]
+            let (naturalSize, nominalFPS) = try await track.load(.naturalSize, .nominalFrameRate)
+            let timeRange = try await RemuxPipeline.resolveTimeRange(
+                asset: asset,
+                start: input.startTimeSeconds,
+                duration: input.durationSeconds,
+                to: nil
+            )
+            let fps = input.frameRate ?? (nominalFPS > 0 ? Double(nominalFPS) : 30.0)
+            let puller = AssetVideoPuller(
+                asset: asset,
+                track: track,
+                input: input,
+                timeRange: timeRange,
+                width: max(1, Int(naturalSize.width.rounded())),
+                height: max(1, Int(naturalSize.height.rounded())),
+                fps: fps
+            )
+            try puller.startReader()
+            return puller
         }
-        let baseStream = try await loadBGRAFrames(for: job.inputs[0], maxFrames: job.maxVideoFrames)
-        let topStream = try await loadBGRAFrames(for: job.inputs[1], maxFrames: job.maxVideoFrames)
-        guard !baseStream.frames.isEmpty, !topStream.frames.isEmpty else {
-            throw FFmpegError.mediaFailure("overlay received empty video stream.")
+
+        private init(
+            asset: AVURLAsset,
+            track: AVAssetTrack,
+            input: InputSpec,
+            timeRange: CMTimeRange?,
+            width: Int,
+            height: Int,
+            fps: Double
+        ) {
+            self.asset = asset
+            self.track = track
+            self.input = input
+            self.timeRange = timeRange
+            self.width = width
+            self.height = height
+            self.fps = fps
         }
 
-        var composed: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-        composed.reserveCapacity(baseStream.frames.count)
-        for (idx, baseFrame) in baseStream.frames.enumerated() {
-            let topFrame = topStream.frames[min(idx, topStream.frames.count - 1)]
-            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: baseFrame.width, height: baseFrame.height)
-            baseFrame.copy(to: dest)
+        private func startReader() throws {
+            let reader = try AVAssetReader(asset: asset)
+            if let timeRange {
+                reader.timeRange = timeRange
+            }
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ])
+            currentProvider = reader.outputProvider(for: output)
+            try reader.start()
+            currentReader = reader
+        }
 
-            dest.withUnsafeVImageBuffer { dstBuf in
-                topFrame.withUnsafeVImageBuffer { topBuf in
-                    guard let dBase = dstBuf.data, let tBase = topBuf.data else { return }
-                    for row in 0..<topFrame.height {
-                        let dy = y + row
-                        if dy < 0 || dy >= baseFrame.height { continue }
-                        for col in 0..<topFrame.width {
-                            let dx = x + col
-                            if dx < 0 || dx >= baseFrame.width { continue }
-                            let tOff = row * topBuf.rowBytes + col * 4
-                            let dOff = dy * dstBuf.rowBytes + dx * 4
-                            let ta = Int(tBase.load(fromByteOffset: tOff + 3, as: UInt8.self))
-                            if ta == 255 {
-                                dBase.storeBytes(of: tBase.load(fromByteOffset: tOff + 0, as: UInt8.self), toByteOffset: dOff + 0, as: UInt8.self)
-                                dBase.storeBytes(of: tBase.load(fromByteOffset: tOff + 1, as: UInt8.self), toByteOffset: dOff + 1, as: UInt8.self)
-                                dBase.storeBytes(of: tBase.load(fromByteOffset: tOff + 2, as: UInt8.self), toByteOffset: dOff + 2, as: UInt8.self)
-                                dBase.storeBytes(of: 255, toByteOffset: dOff + 3, as: UInt8.self)
-                            } else if ta > 0 {
-                                let inv = 255 - ta
-                                for c in 0..<3 {
-                                    let fg = Int(tBase.load(fromByteOffset: tOff + c, as: UInt8.self))
-                                    let bg = Int(dBase.load(fromByteOffset: dOff + c, as: UInt8.self))
-                                    dBase.storeBytes(of: UInt8((fg * ta + bg * inv) / 255), toByteOffset: dOff + c, as: UInt8.self)
-                                }
-                                dBase.storeBytes(of: 255, toByteOffset: dOff + 3, as: UInt8.self)
-                            }
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            if !ring.isEmpty {
+                return ring.removeFirst()
+            }
+            while !finished {
+                guard let provider = currentProvider else {
+                    finished = true
+                    return nil
+                }
+                while ring.count < maxBufferCapacity {
+                    guard let sample = try await provider.next() else {
+                        if let reader = currentReader {
+                            try AssetReaderGuard.verifyCompleted(reader, context: "filter_complex video input")
+                        }
+                        let maxLoops = input.streamLoop ?? 0
+                        if maxLoops == -1 || loopsCompleted < maxLoops {
+                            loopsCompleted += 1
+                            loopTimeOffset = lastFramePTS + (1.0 / max(1.0, fps))
+                            try startReader()
+                            break
+                        } else {
+                            finished = true
+                            break
                         }
                     }
+                    let rawSec = sample.presentationTimeStamp.seconds
+                    let baseSec = (input.startTimeSeconds ?? 0.0)
+                    let pts = max(0.0, (rawSec.isFinite ? rawSec : 0.0) - baseSec) + loopTimeOffset
+                    lastFramePTS = max(lastFramePTS, pts)
+                    sample.withUnsafeSampleBuffer { cmBuf in
+                        guard let pb = CMSampleBufferGetImageBuffer(cmBuf) else { return }
+                        ring.append((processor.processBGRA(pb, timeSeconds: pts), pts))
+                    }
+                    if !ring.isEmpty && ring.count >= 1 {
+                        return ring.removeFirst()
+                    }
+                }
+                if !ring.isEmpty {
+                    return ring.removeFirst()
                 }
             }
-            composed.append(dest)
+            return nil
         }
-        try await writeCompositeVideo(frames: composed, fps: job.outputFrameRate ?? baseStream.fps, job: job)
+
+        func verifyCompleted() throws {
+            if let reader = currentReader, reader.status == .failed {
+                throw reader.error ?? FFmpegError.mediaFailure("filter_complex video reader failed.")
+            }
+        }
     }
 
-    private static func runStack(job: TranscodeJob, count: Int, horizontal: Bool) async throws {
-        guard job.inputs.count >= count else {
-            throw FFmpegError.invalidArguments("\(horizontal ? "hstack" : "vstack") requires \(count) inputs")
+    private final class FilteredVideoPuller: VideoFramePuller {
+        private let upstream: VideoFramePuller
+        private let processor: VideoFilterProcessor
+        private var frameIndex = 0
+        let width: Int
+        let height: Int
+        let fps: Double
+        var isSingleStaticImage: Bool { upstream.isSingleStaticImage }
+
+        init(upstream: VideoFramePuller, filters: [VideoFilter]) {
+            self.upstream = upstream
+            let proc = VideoFilterProcessor(filters: filters)
+            self.processor = proc
+            let dims = (try? VideoDimensions(width: upstream.width, height: upstream.height))
+            let out = dims.map { proc.outputDimensions(for: $0) }
+            self.width = out?.width ?? upstream.width
+            self.height = out?.height ?? upstream.height
+            self.fps = proc.targetFPS(defaultFPS: upstream.fps) ?? upstream.fps
         }
-        var streams: [LoadedVideoFrames] = []
-        for i in 0..<count {
-            streams.append(try await loadBGRAFrames(for: job.inputs[i], maxFrames: job.maxVideoFrames))
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard let (buf, rawPTS) = try await upstream.nextFrame() else { return nil }
+            let pts = rawPTS * processor.ptsFactor
+            let proc = processor.processBuffer(buf, timeSeconds: pts, frameIndex: frameIndex)
+            frameIndex += 1
+            return (proc, pts)
         }
-        let minFrames = streams.map(\.frames.count).min() ?? 0
-        guard minFrames > 0 else { throw FFmpegError.mediaFailure("Stack input has 0 frames.") }
 
-        let totalW = horizontal ? streams.reduce(0) { $0 + $1.width } : streams[0].width
-        let totalH = horizontal ? streams[0].height : streams.reduce(0) { $0 + $1.height }
+        func verifyCompleted() throws {
+            try upstream.verifyCompleted()
+        }
+    }
 
-        var composed: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-        composed.reserveCapacity(minFrames)
+    private final class OverlayPuller: VideoFramePuller {
+        private let base: VideoFramePuller
+        private let top: VideoFramePuller
+        private let xExpr: FilterExpr
+        private let yExpr: FilterExpr
+        private let enableExpr: FilterExpr?
+        private let shortest: Bool
+        private var topEnded = false
+        private var lastTopFrame: vImage.PixelBuffer<vImage.Interleaved8x4>?
+        private var frameIndex = 0
 
-        for frameIdx in 0..<minFrames {
-            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: totalW, height: totalH)
+        var width: Int { base.width }
+        var height: Int { base.height }
+        var fps: Double { base.fps }
+        let isSingleStaticImage = false
+
+        init(base: VideoFramePuller, top: VideoFramePuller, xExpr: FilterExpr, yExpr: FilterExpr, enableExpr: FilterExpr?, shortest: Bool) {
+            self.base = base
+            self.top = top
+            self.xExpr = xExpr
+            self.yExpr = yExpr
+            self.enableExpr = enableExpr
+            self.shortest = shortest
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard let (baseFrame, basePTS) = try await base.nextFrame() else { return nil }
+
+            let topFrame: vImage.PixelBuffer<vImage.Interleaved8x4>?
+            if !topEnded, let pulledTop = try await top.nextFrame() {
+                lastTopFrame = pulledTop.buffer
+                topFrame = pulledTop.buffer
+            } else {
+                topEnded = true
+                if shortest && !top.isSingleStaticImage {
+                    return nil
+                }
+                topFrame = lastTopFrame
+            }
+
+            guard let overlayFrame = topFrame else {
+                frameIndex += 1
+                return (baseFrame, basePTS)
+            }
+
+            let ctx = FilterExpr.Context.overlay(
+                mainWidth: baseFrame.width,
+                mainHeight: baseFrame.height,
+                overlayWidth: overlayFrame.width,
+                overlayHeight: overlayFrame.height,
+                timeSeconds: basePTS,
+                frameIndex: frameIndex
+            )
+            frameIndex += 1
+
+            if let enableExpr {
+                let en = enableExpr.evaluate(in: ctx)
+                if !en.isFinite || en == 0.0 {
+                    return (baseFrame, basePTS)
+                }
+            }
+
+            let ox = Int(xExpr.evaluate(in: ctx).rounded())
+            let oy = Int(yExpr.evaluate(in: ctx).rounded())
+            let dest = compositeStraightAlphaROI(base: baseFrame, overlay: overlayFrame, x: ox, y: oy)
+            return (dest, basePTS)
+        }
+
+        func verifyCompleted() throws {
+            try base.verifyCompleted()
+            try top.verifyCompleted()
+        }
+    }
+
+    private final class StackPuller: VideoFramePuller {
+        private let upstreams: [VideoFramePuller]
+        private let horizontal: Bool
+        private let shortest: Bool
+        private var lastFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>?]
+        private var endedStreams: [Bool]
+
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
+
+        init(upstreams: [VideoFramePuller], horizontal: Bool, shortest: Bool) {
+            self.upstreams = upstreams
+            self.horizontal = horizontal
+            self.shortest = shortest
+            self.lastFrames = Array(repeating: nil, count: upstreams.count)
+            self.endedStreams = Array(repeating: false, count: upstreams.count)
+            self.width = horizontal ? upstreams.reduce(0) { $0 + $1.width } : (upstreams.first?.width ?? 2)
+            self.height = horizontal ? (upstreams.first?.height ?? 2) : upstreams.reduce(0) { $0 + $1.height }
+            self.fps = upstreams.first?.fps ?? 25.0
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            var currentFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+            currentFrames.reserveCapacity(upstreams.count)
+            var outPTS = 0.0
+            var anyActiveNonStatic = false
+
+            for i in upstreams.indices {
+                if !endedStreams[i], let (buf, pts) = try await upstreams[i].nextFrame() {
+                    lastFrames[i] = buf
+                    currentFrames.append(buf)
+                    if i == 0 { outPTS = pts }
+                    if !upstreams[i].isSingleStaticImage { anyActiveNonStatic = true }
+                } else {
+                    endedStreams[i] = true
+                    if shortest || endedStreams.allSatisfy({ $0 }) || !anyActiveNonStatic {
+                        return nil
+                    }
+                    guard let fallback = lastFrames[i] else { return nil }
+                    currentFrames.append(fallback)
+                }
+            }
+            if shortest && endedStreams.contains(true) {
+                return nil
+            }
+
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: width, height: height)
             dest.withUnsafeVImageBuffer { dstBuf in
                 guard let dBase = dstBuf.data else { return }
                 var cursorX = 0
                 var cursorY = 0
-                for s in streams {
-                    let src = s.frames[frameIdx]
+                for src in currentFrames {
                     src.withUnsafeVImageBuffer { srcBuf in
                         guard let sBase = srcBuf.data else { return }
-                        let copyW = min(src.width, totalW - cursorX) * 4
-                        let copyH = min(src.height, totalH - cursorY)
+                        let copyW = min(src.width, width - cursorX) * 4
+                        let copyH = min(src.height, height - cursorY)
                         for row in 0..<copyH {
                             memcpy(
                                 dBase.advanced(by: (cursorY + row) * dstBuf.rowBytes + cursorX * 4),
@@ -354,91 +563,512 @@ public enum FilterComplexPipeline {
                     if horizontal { cursorX += src.width } else { cursorY += src.height }
                 }
             }
-            composed.append(dest)
+            return (dest, outPTS)
         }
-        try await writeCompositeVideo(frames: composed, fps: job.outputFrameRate ?? streams[0].fps, job: job)
+
+        func verifyCompleted() throws {
+            for u in upstreams { try u.verifyCompleted() }
+        }
     }
 
-    private static func runConcat(job: TranscodeJob, count: Int, hasVideo: Bool, hasAudio: Bool) async throws {
-        guard job.inputs.count >= count else {
-            throw FFmpegError.invalidArguments("concat requires \(count) inputs")
+    private final class ConcatVideoPuller: VideoFramePuller {
+        private let upstreams: [VideoFramePuller]
+        private var currentIndex = 0
+        private var ptsOffset = 0.0
+        private var lastEndPTS = 0.0
+
+        var width: Int { upstreams.first?.width ?? 2 }
+        var height: Int { upstreams.first?.height ?? 2 }
+        var fps: Double { upstreams.first?.fps ?? 25.0 }
+        let isSingleStaticImage = false
+
+        init(upstreams: [VideoFramePuller]) {
+            self.upstreams = upstreams
         }
 
-        // Fast AVMutableComposition path when concatenating container files
-        let allContainers = job.inputs.prefix(count).allSatisfy { input in
-            input.format == nil && !["png", "jpg", "jpeg", "gif", "bmp", "ppm"].contains(URL(filePath: input.path).pathExtension.lowercased())
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            while currentIndex < upstreams.count {
+                if let (buf, pts) = try await upstreams[currentIndex].nextFrame() {
+                    let absPTS = ptsOffset + pts
+                    lastEndPTS = absPTS + (1.0 / max(1.0, upstreams[currentIndex].fps))
+                    return (buf, absPTS)
+                } else {
+                    ptsOffset = lastEndPTS
+                    currentIndex += 1
+                }
+            }
+            return nil
         }
-        if allContainers {
-            let composition = AVMutableComposition()
-            let compVideo = hasVideo ? composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) : nil
-            let compAudio = hasAudio ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) : nil
 
-            var cursor = CMTime.zero
-            for i in 0..<count {
-                let asset = AVURLAsset(url: RemuxPipeline.makeAssetURL(from: job.inputs[i].path))
-                let (tracks, dur) = try await asset.load(.tracks, .duration)
-                let range = CMTimeRange(start: .zero, duration: dur)
-                if let compVideo, let vt = tracks.first(where: { $0.mediaType == .video }) {
-                    try compVideo.insertTimeRange(range, of: vt, at: cursor)
-                }
-                if let compAudio, let at = tracks.first(where: { $0.mediaType == .audio }) {
-                    try compAudio.insertTimeRange(range, of: at, at: cursor)
-                }
-                cursor = cursor + dur
+        func verifyCompleted() throws {
+            for u in upstreams { try u.verifyCompleted() }
+        }
+    }
+
+    // MARK: - DAG Execution
+
+    private static func executeGraph(_ graph: FilterComplexGraph, job: TranscodeJob) async throws {
+        var videoPads: [String: VideoFramePuller] = [:]
+        var audioPads: [String: [Float]] = [:]
+        let targetRate = job.sampleRate ?? 48_000
+        let targetChannels = job.channels ?? 2
+
+        func resolveVideoPad(_ pad: String) async throws -> VideoFramePuller {
+            if let existing = videoPads[pad] { return existing }
+            let inputIdx = parseInputIndex(from: pad)
+            guard inputIdx < job.inputs.count else {
+                throw FFmpegError.noMatchingStream(pad)
+            }
+            let streamIdx = parseStreamSubIndex(from: pad)
+            let puller = try await openVideoPuller(for: job.inputs[inputIdx], streamIndex: streamIdx, maxFrames: nil)
+            videoPads[pad] = puller
+            return puller
+        }
+
+        func resolveAudioPad(_ pad: String) async throws -> [Float] {
+            if let existing = audioPads[pad] { return existing }
+            let inputIdx = parseInputIndex(from: pad)
+            guard inputIdx < job.inputs.count else {
+                throw FFmpegError.noMatchingStream(pad)
+            }
+            let samples = try await AudioPipeline.decodeInputToFloatSamples(
+                input: job.inputs[inputIdx],
+                sampleRate: targetRate,
+                channels: targetChannels
+            )
+            audioPads[pad] = samples
+            return samples
+        }
+
+        var lastVideoPad: String?
+        var lastAudioPad: String?
+        var autoOutIdx = 0
+
+        for node in graph.nodes {
+            let outPadName: String
+            if let explicit = node.outputPads.first {
+                outPadName = explicit
+            } else {
+                autoOutIdx += 1
+                outPadName = "__out_\(autoOutIdx)"
             }
 
-            let destination = URL(filePath: job.outputPath)
-            let fileType = try RemuxPipeline.resolveFileType(extensionName: job.outputFormat ?? destination.pathExtension)
-            try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
-                guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough),
-                      session.supportedFileTypes.contains(fileType) else {
-                    throw FFmpegError.mediaFailure("AVAssetExportSession cannot export concatenated composition to \(fileType.rawValue).")
+            switch node.op {
+            case let .videoFilter(filters):
+                let inPad = node.inputPads.first ?? "0:v"
+                let upstream = try await resolveVideoPad(inPad)
+                videoPads[outPadName] = FilteredVideoPuller(upstream: upstream, filters: filters)
+                lastVideoPad = outPadName
+
+            case let .audioFilter(filters):
+                let inPad = node.inputPads.first ?? "0:a"
+                var samples = try await resolveAudioPad(inPad)
+                let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+                if !dsp.isIdentity {
+                    dsp.process(&samples)
+                    samples.append(contentsOf: dsp.flush())
                 }
-                try await session.export(to: staged, as: fileType)
+                audioPads[outPadName] = samples
+                lastAudioPad = outPadName
+
+            case let .overlay(xExpr, yExpr, enableExpr, shortest):
+                let basePad = node.inputPads.count > 0 ? node.inputPads[0] : "0:v"
+                let topPad = node.inputPads.count > 1 ? node.inputPads[1] : "1:v"
+                let base = try await resolveVideoPad(basePad)
+                let top = try await resolveVideoPad(topPad)
+                videoPads[outPadName] = OverlayPuller(
+                    base: base,
+                    top: top,
+                    xExpr: xExpr,
+                    yExpr: yExpr,
+                    enableExpr: enableExpr,
+                    shortest: shortest || job.shortest
+                )
+                lastVideoPad = outPadName
+
+            case let .hstack(count, shortest):
+                let pads = node.inputPads.isEmpty ? (0..<count).map { "\($0):v" } : node.inputPads
+                var pullers: [VideoFramePuller] = []
+                for p in pads.prefix(count) {
+                    pullers.append(try await resolveVideoPad(p))
+                }
+                guard pullers.count == count else { throw FFmpegError.invalidArguments("hstack requires \(count) inputs") }
+                videoPads[outPadName] = StackPuller(upstreams: pullers, horizontal: true, shortest: shortest || job.shortest)
+                lastVideoPad = outPadName
+
+            case let .vstack(count, shortest):
+                let pads = node.inputPads.isEmpty ? (0..<count).map { "\($0):v" } : node.inputPads
+                var pullers: [VideoFramePuller] = []
+                for p in pads.prefix(count) {
+                    pullers.append(try await resolveVideoPad(p))
+                }
+                guard pullers.count == count else { throw FFmpegError.invalidArguments("vstack requires \(count) inputs") }
+                videoPads[outPadName] = StackPuller(upstreams: pullers, horizontal: false, shortest: shortest || job.shortest)
+                lastVideoPad = outPadName
+
+            case let .concat(count, hasVideo, hasAudio):
+                if hasVideo && hasAudio && node.outputPads.count >= 2 {
+                    let vOut = node.outputPads[0]
+                    let aOut = node.outputPads[1]
+                    var vPullers: [VideoFramePuller] = []
+                    var aCombined: [Float] = []
+                    for i in 0..<count {
+                        let vPad = (2 * i < node.inputPads.count) ? node.inputPads[2 * i] : "\(i):v"
+                        let aPad = (2 * i + 1 < node.inputPads.count) ? node.inputPads[2 * i + 1] : "\(i):a"
+                        vPullers.append(try await resolveVideoPad(vPad))
+                        aCombined.append(contentsOf: try await resolveAudioPad(aPad))
+                    }
+                    videoPads[vOut] = ConcatVideoPuller(upstreams: vPullers)
+                    audioPads[aOut] = aCombined
+                    lastVideoPad = vOut
+                    lastAudioPad = aOut
+                } else if hasVideo {
+                    let pads = node.inputPads.filter { !$0.contains(":a") }
+                    var pullers: [VideoFramePuller] = []
+                    for i in 0..<count {
+                        let pad = i < pads.count ? pads[i] : "\(i):v"
+                        pullers.append(try await resolveVideoPad(pad))
+                    }
+                    videoPads[outPadName] = ConcatVideoPuller(upstreams: pullers)
+                    lastVideoPad = outPadName
+                    if hasAudio {
+                        var aCombined: [Float] = []
+                        for i in 0..<count {
+                            aCombined.append(contentsOf: try await resolveAudioPad("\(i):a"))
+                        }
+                        audioPads["__concat_a_\(outPadName)"] = aCombined
+                        lastAudioPad = "__concat_a_\(outPadName)"
+                    }
+                } else if hasAudio {
+                    var combined: [Float] = []
+                    for i in 0..<count {
+                        let pad = i < node.inputPads.count ? node.inputPads[i] : "\(i):a"
+                        combined.append(contentsOf: try await resolveAudioPad(pad))
+                    }
+                    audioPads[outPadName] = combined
+                    lastAudioPad = outPadName
+                }
+
+            case let .amix(count, durationMode):
+                let pads = node.inputPads.isEmpty ? (0..<count).map { "\($0):a" } : node.inputPads
+                var tracks: [[Float]] = []
+                for p in pads.prefix(count) {
+                    tracks.append(try await resolveAudioPad(p))
+                }
+                guard tracks.count == count else { throw FFmpegError.invalidArguments("amix requires \(count) inputs") }
+                let targetLen: Int = switch durationMode {
+                case .longest: tracks.map(\.count).max() ?? 0
+                case .shortest: tracks.map(\.count).min() ?? 0
+                case .first: tracks.first?.count ?? 0
+                }
+                var mixed = [Float](repeating: 0, count: targetLen)
+                let scale = 1.0 / Float(count)
+                for samples in tracks {
+                    let limit = min(targetLen, samples.count)
+                    for i in 0..<limit {
+                        mixed[i] += samples[i] * scale
+                    }
+                }
+                audioPads[outPadName] = mixed
+                lastAudioPad = outPadName
+            }
+        }
+
+        var selectedVideo: VideoFramePuller?
+        var selectedAudio: [Float]?
+
+        if !job.maps.isEmpty {
+            for m in job.maps {
+                let clean = m.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                if let v = videoPads[clean] {
+                    selectedVideo = v
+                } else if let a = audioPads[clean] {
+                    selectedAudio = a
+                }
+            }
+        }
+        if selectedVideo == nil, let lv = lastVideoPad, !job.disableVideo {
+            selectedVideo = videoPads[lv]
+        }
+        if selectedAudio == nil, let la = lastAudioPad, !job.disableAudio {
+            selectedAudio = audioPads[la]
+        }
+
+        if let postAF = job.audioFilterGraph, var audio = selectedAudio {
+            let filters = try AudioFilter.parseChain(postAF)
+            let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+            if !dsp.isIdentity {
+                dsp.process(&audio)
+                audio.append(contentsOf: dsp.flush())
+                selectedAudio = audio
+            }
+        }
+
+        if let videoPuller = selectedVideo {
+            try await writeOutput(
+                video: videoPuller,
+                audio: selectedAudio,
+                sampleRate: targetRate,
+                channels: targetChannels,
+                job: job
+            )
+            try videoPuller.verifyCompleted()
+        } else if let audio = selectedAudio {
+            try await writeAudioOnly(samples: audio, sampleRate: targetRate, channels: targetChannels, job: job)
+        } else {
+            throw FFmpegError.mediaFailure("filter_complex produced no output streams.")
+        }
+    }
+
+    // MARK: - Output Writers
+
+    private static func writeOutput(
+        video: VideoFramePuller,
+        audio: [Float]?,
+        sampleRate: Int,
+        channels: Int,
+        job: TranscodeJob
+    ) async throws {
+        let outExt = (job.outputFormat ?? URL(filePath: job.outputPath).pathExtension).lowercased()
+        let extraFilters = try VideoFilter.parseChain(job.videoFilterGraph)
+        let processor = VideoFilterProcessor(filters: extraFilters, explicitOutputSize: job.outputDimensions)
+        let fps = job.outputFrameRate ?? processor.targetFPS(defaultFPS: video.fps) ?? video.fps
+
+        // Image / GIF output
+        if ImageFormatPipeline.imageExtensions.contains(outExt) {
+            if outExt == "gif" && !job.outputPath.contains("%") {
+                var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+                var idx = 0
+                while let (buf, pts) = try await video.nextFrame() {
+                    if let maxF = job.maxVideoFrames, idx >= maxF { break }
+                    frames.append(processor.processBuffer(buf, timeSeconds: pts, frameIndex: idx))
+                    idx += 1
+                }
+                let data = try ImageFormatPipeline.encodeAnimatedGIF(framesBGRA: frames, fps: fps)
+                try await writeDataStaged(data, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+            if job.outputPath.contains("%") {
+                var idx = 0
+                while let (buf, pts) = try await video.nextFrame() {
+                    if let maxF = job.maxVideoFrames, idx >= maxF { break }
+                    let proc = processor.processBuffer(buf, timeSeconds: pts, frameIndex: idx)
+                    let data = try processor.encodeImage(from: proc, formatExtension: outExt)
+                    let path = formatSequencePath(pattern: job.outputPath, index: idx + 1)
+                    try await writeDataStaged(data, to: path, overwrite: job.overwriteExisting)
+                    idx += 1
+                }
+                return
+            }
+            guard let (first, pts) = try await video.nextFrame() else {
+                throw FFmpegError.mediaFailure("No video frames produced by -filter_complex.")
+            }
+            let proc = processor.processBuffer(first, timeSeconds: pts, frameIndex: 0)
+            let data = try processor.encodeImage(from: proc, formatExtension: outExt)
+            try await writeDataStaged(data, to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        // Rawvideo output
+        if outExt == "rawvideo" {
+            let outFormat = job.outputPixelFormat ?? .rgba
+            let inDims = try VideoDimensions(width: video.width, height: video.height)
+            let targetDims = processor.outputDimensions(for: inDims)
+            let (fd, shouldClose) = try OutputStaging.openWritableDescriptor(path: job.outputPath, overwrite: job.overwriteExisting)
+            defer { if shouldClose { try? fd.close() } }
+
+            var bgraBytes = [UInt8](repeating: 0, count: targetDims.width * targetDims.height * 4)
+            var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: targetDims.width, height: targetDims.height))
+            var idx = 0
+            while let (buf, pts) = try await video.nextFrame() {
+                if let maxF = job.maxVideoFrames, idx >= maxF { break }
+                let proc = processor.processBuffer(buf, timeSeconds: pts, frameIndex: idx)
+                copyBGRAPixelBuffer(proc, into: &bgraBytes, width: targetDims.width, height: targetDims.height)
+                try RawPixelPipeline.convertFrame(
+                    src: bgraBytes.span, srcFormat: .bgra, srcDims: targetDims,
+                    dst: &outBytes, dstFormat: outFormat, dstDims: targetDims
+                )
+                try RawPixelPipeline.writeAll(outBytes.span.bytes, to: fd)
+                idx += 1
             }
             return
         }
 
-        var allFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-        var firstFPS = 25.0
-        for i in 0..<count {
-            let loaded = try await loadBGRAFrames(for: job.inputs[i], maxFrames: job.maxVideoFrames)
-            if i == 0 { firstFPS = loaded.fps }
-            allFrames.append(contentsOf: loaded.frames)
+        // Non-AVFoundation target container staging (.mkv, .webm, .ts, .m2ts, .m3u8, .hls)
+        if ["mkv", "webm", "ts", "m2ts", "mpegts", "m3u8", "hls"].contains(outExt) {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appending(component: "swift-ffmpeg-fc-" + UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let stagedMOV = tempDir.appending(component: "staged.mov")
+            try await writeContainerMOVorMP4(
+                video: video,
+                processor: processor,
+                fps: fps,
+                audio: audio,
+                sampleRate: sampleRate,
+                channels: channels,
+                destination: stagedMOV,
+                fileType: .mov,
+                overwrite: true,
+                job: job
+            )
+            var muxJob = job
+            muxJob.inputs = [InputSpec(path: stagedMOV.path(percentEncoded: false))]
+            muxJob.videoCodec = "copy"
+            muxJob.audioCodec = "copy"
+            muxJob.videoFilterGraph = nil
+            muxJob.audioFilterGraph = nil
+            muxJob.filterComplex = nil
+            if outExt == "mkv" || outExt == "webm" {
+                try await MatroskaContainer.muxFromAsset(job: muxJob)
+            } else if outExt == "m3u8" || outExt == "hls" {
+                try await MpegTSContainer.muxHLS(job: muxJob)
+            } else {
+                try await MpegTSContainer.muxFromAsset(job: muxJob)
+            }
+            return
         }
-        try await writeCompositeVideo(frames: allFrames, fps: job.outputFrameRate ?? firstFPS, job: job)
+
+        guard let destination = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: false) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
+        }
+        let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
+        try await writeContainerMOVorMP4(
+            video: video,
+            processor: processor,
+            fps: fps,
+            audio: audio,
+            sampleRate: sampleRate,
+            channels: channels,
+            destination: destination,
+            fileType: fileType,
+            overwrite: job.overwriteExisting,
+            job: job
+        )
     }
 
-    private static func runAmix(job: TranscodeJob, count: Int) async throws {
-        guard job.inputs.count >= count else {
-            throw FFmpegError.invalidArguments("amix requires \(count) inputs")
-        }
-        let targetRate = job.sampleRate ?? 48_000
-        let targetChannels = job.channels ?? 2
+    private static func writeContainerMOVorMP4(
+        video: VideoFramePuller,
+        processor: VideoFilterProcessor,
+        fps: Double,
+        audio: [Float]?,
+        sampleRate: Int,
+        channels: Int,
+        destination: URL,
+        fileType: AVFileType,
+        overwrite: Bool?,
+        job: TranscodeJob
+    ) async throws {
+        let inDims = try VideoDimensions(width: video.width, height: video.height)
+        let outDims = processor.outputDimensions(for: inDims)
+        let codecType = try MediaWriterConfig.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+            codecType: codecType,
+            width: outDims.width,
+            height: outDims.height,
+            bitrate: job.videoBitrate,
+            quality: job.videoQuality,
+            profile: job.videoProfile,
+            level: job.videoLevel,
+            preset: job.preset
+        )
 
-        var tracksSamples: [[Float]] = []
-        for i in 0..<count {
-            tracksSamples.append(try await AudioPipeline.decodeInputToFloatSamples(
-                input: job.inputs[i],
-                sampleRate: targetRate,
-                channels: targetChannels
-            ))
+        let audioCodec = job.audioCodec ?? ((fileType == .mov) ? "aac" : "aac")
+        let encodeRate = (audioCodec.lowercased() == "opus") ? AudioPipeline.snapOpusSampleRate(sampleRate) : sampleRate
+        let audioSamples: [Float]? = if let rawAudio = audio, encodeRate != sampleRate {
+            try AudioPipeline.resampleFloatSamples(
+                rawAudio,
+                fromRate: sampleRate,
+                fromChannels: channels,
+                toRate: encodeRate,
+                toChannels: channels
+            )
+        } else {
+            audio
         }
-        let maxLen = tracksSamples.map(\.count).max() ?? 0
-        var mixed = [Float](repeating: 0, count: maxLen)
-        let scale = 1.0 / Float(count)
-        for samples in tracksSamples {
-            for idx in samples.indices {
-                mixed[idx] += samples[idx] * scale
+
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: overwrite) { staged in
+            let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
+            writer.shouldOptimizeForNetworkUse = job.optimizeForNetworkUse && !job.fragmentedMP4
+            if job.fragmentedMP4 {
+                writer.movieFragmentInterval = CMTime(seconds: 2.0, preferredTimescale: 600)
+            }
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
+
+            let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            let attrs = MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
+            let vReceiver = writer.inputPixelBufferReceiver(for: vInput, pixelBufferAttributes: attrs)
+
+            var aReceiver: AVAssetWriterInput.SampleBufferReceiver?
+            if audioSamples != nil {
+                let aSettings = try AudioPipeline.audioOutputSettings(
+                    codecName: audioCodec,
+                    sampleRate: encodeRate,
+                    channels: channels,
+                    bitrate: job.audioBitrate
+                )
+                let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: aSettings)
+                aReceiver = writer.inputReceiver(for: aInput)
+            }
+
+            try writer.start()
+            writer.startSession(atSourceTime: .zero)
+
+            let timescale: Int32 = 60_000
+            let step = Int64((Double(timescale) / max(1.0, fps)).rounded())
+            var videoFramesWritten = 0
+            while let (buf, rawPTS) = try await video.nextFrame() {
+                if let maxF = job.maxVideoFrames, videoFramesWritten >= maxF { break }
+                let proc = processor.processBuffer(buf, timeSeconds: rawPTS, frameIndex: videoFramesWritten)
+                let mutablePB = try MediaWriterConfig.buildMutablePixelBuffer(width: outDims.width, height: outDims.height)
+                mutablePB.withUnsafeBuffer { dstBuf in
+                    processor.render(proc, into: dstBuf)
+                }
+                let ro = CVReadOnlyPixelBuffer(mutablePB)
+                let outPTS = CMTime(value: Int64(videoFramesWritten) * step, timescale: timescale)
+                try await vReceiver.append(ro, with: outPTS)
+                videoFramesWritten += 1
+            }
+            vReceiver.finish()
+
+            if let aReceiver, let aData = audioSamples, !aData.isEmpty {
+                let maxAudioByShortest: Int? = job.shortest
+                    ? Int(((Double(videoFramesWritten) / max(1.0, fps)) * Double(encodeRate)).rounded())
+                    : nil
+                let totalFrames = min(aData.count / max(1, channels), maxAudioByShortest ?? Int.max)
+                try await appendFloatAudio(
+                    samples: aData,
+                    totalFrames: totalFrames,
+                    sampleRate: encodeRate,
+                    channels: channels,
+                    to: aReceiver
+                )
+                aReceiver.finish()
+            } else {
+                aReceiver?.finish()
+            }
+
+            await writer.finishWriting()
+            if writer.status == .failed {
+                throw writer.error ?? FFmpegError.mediaFailure("AVAssetWriter failed in filter_complex.")
             }
         }
+    }
 
+    private static func writeAudioOnly(
+        samples: [Float],
+        sampleRate: Int,
+        channels: Int,
+        job: TranscodeJob
+    ) async throws {
         let outExt = (job.outputFormat ?? URL(filePath: job.outputPath).pathExtension).lowercased()
         if let fmt = AudioSampleFormat(ffmpegFormat: outExt) {
-            let fd = try openOutputFile(path: job.outputPath, overwrite: job.overwriteExisting)
-            defer { if job.outputPath != "-" && job.outputPath != "pipe:1" { try? fd.close() } }
+            let (fd, shouldClose) = try OutputStaging.openWritableDescriptor(path: job.outputPath, overwrite: job.overwriteExisting)
+            defer { if shouldClose { try? fd.close() } }
             var scratch = AudioPipeline.PCMWriteScratch()
-            try mixed.withUnsafeBufferPointer { buf in
+            try samples.withUnsafeBufferPointer { buf in
                 guard let base = buf.baseAddress else { return }
                 try AudioPipeline.writeConvertedFloatSamples(
                     floatPtr: base,
@@ -450,19 +1080,19 @@ public enum FilterComplexPipeline {
                 )
             }
         } else {
-            let totalFrames = maxLen / targetChannels
+            let totalFrames = samples.count / max(1, channels)
             var offset = 0
             try await TranscodePipeline.writeFloatAudioContainer(
                 totalFrames: totalFrames,
-                sampleRate: targetRate,
-                channels: targetChannels,
+                sampleRate: sampleRate,
+                channels: channels,
                 destination: URL(filePath: job.outputPath),
                 formatExtension: outExt,
                 job: job
             ) { frameCount in
-                let sampleCount = frameCount * targetChannels
-                let end = min(mixed.count, offset + sampleCount)
-                let slice = Array(mixed[offset..<end])
+                let sampleCount = frameCount * channels
+                let end = min(samples.count, offset + sampleCount)
+                let slice = Array(samples[offset..<end])
                 offset = end
                 return slice
             }
@@ -470,6 +1100,192 @@ public enum FilterComplexPipeline {
     }
 
     // MARK: - Helpers
+
+    private static func openVideoPuller(
+        for input: InputSpec,
+        streamIndex: Int,
+        maxFrames: Int?
+    ) async throws -> VideoFramePuller {
+        if input.format == "lavfi" {
+            let src = try LavfiSourceKind.parse(input.path)
+            switch src {
+            case let .testsrc(dims, fps, dur),
+                 let .testsrc2(dims, fps, dur),
+                 let .smptebars(dims, fps, dur),
+                 let .rgbtestsrc(dims, fps, dur),
+                 let .color(_, dims, fps, dur):
+                let actualDur = input.durationSeconds ?? dur
+                let loopedDur = (input.streamLoop ?? 0) > 0 ? actualDur * Double((input.streamLoop ?? 0) + 1) : actualDur
+                return LavfiVideoPuller(src: src, dims: dims, fps: input.frameRate ?? fps, duration: loopedDur, maxFrames: maxFrames)
+            default:
+                throw FFmpegError.mediaFailure("lavfi source '\(input.path)' is not a video source.")
+            }
+        }
+
+        let ext = (input.format ?? URL(filePath: input.path).pathExtension).lowercased()
+        if input.format == "image2" || ImageFormatPipeline.imageExtensions.contains(ext) {
+            let urls = ImageFormatPipeline.resolveSequenceInputs(pattern: input.path, startNumber: input.startNumber)
+            guard !urls.isEmpty else {
+                throw FFmpegError.inputNotFound(input.path)
+            }
+            var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+            for url in urls {
+                frames.append(contentsOf: try ImageFormatPipeline.decodeImageFramesBGRA(url: url))
+            }
+            return StaticImagePuller(
+                frames: frames,
+                fps: input.frameRate ?? 25.0,
+                duration: input.durationSeconds,
+                loop: input.streamLoop
+            )
+        }
+
+        return try await AssetVideoPuller.open(input: input, streamIndex: streamIndex)
+    }
+
+    /// Vectorized Porter-Duff `source-over` compositing on straight BGRA pixel buffers with clipped ROI bounds.
+    private static func compositeStraightAlphaROI(
+        base: vImage.PixelBuffer<vImage.Interleaved8x4>,
+        overlay: vImage.PixelBuffer<vImage.Interleaved8x4>,
+        x: Int,
+        y: Int
+    ) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+        let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: base.width, height: base.height)
+        base.copy(to: dest)
+
+        let srcX0 = max(0, -x)
+        let srcY0 = max(0, -y)
+        let dstX0 = max(0, x)
+        let dstY0 = max(0, y)
+        let roiW = min(base.width - dstX0, overlay.width - srcX0)
+        let roiH = min(base.height - dstY0, overlay.height - srcY0)
+        guard roiW > 0, roiH > 0 else { return dest }
+
+        let premulTop = vImage.PixelBuffer<vImage.Interleaved8x4>(width: roiW, height: roiH)
+        let premulDst = vImage.PixelBuffer<vImage.Interleaved8x4>(width: roiW, height: roiH)
+        let blended = vImage.PixelBuffer<vImage.Interleaved8x4>(width: roiW, height: roiH)
+        let unpremul = vImage.PixelBuffer<vImage.Interleaved8x4>(width: roiW, height: roiH)
+
+        overlay.withUnsafeVImageBuffer { ovBuf in
+            dest.withUnsafeVImageBuffer { dstBuf in
+                guard let oBase = ovBuf.data, let dBase = dstBuf.data else { return }
+                var ovROI = vImage_Buffer(
+                    data: oBase.advanced(by: srcY0 * ovBuf.rowBytes + srcX0 * 4),
+                    height: vImagePixelCount(roiH),
+                    width: vImagePixelCount(roiW),
+                    rowBytes: ovBuf.rowBytes
+                )
+                var dstROI = vImage_Buffer(
+                    data: dBase.advanced(by: dstY0 * dstBuf.rowBytes + dstX0 * 4),
+                    height: vImagePixelCount(roiH),
+                    width: vImagePixelCount(roiW),
+                    rowBytes: dstBuf.rowBytes
+                )
+
+                premulTop.withUnsafeVImageBuffer { ptBuf in
+                    premulDst.withUnsafeVImageBuffer { pdBuf in
+                        blended.withUnsafeVImageBuffer { blBuf in
+                            unpremul.withUnsafeVImageBuffer { upBuf in
+                                var pTop = ptBuf
+                                var pDst = pdBuf
+                                var pBlend = blBuf
+                                var uOut = upBuf
+                                _ = vImagePremultiplyData_RGBA8888(&ovROI, &pTop, vImage_Flags(kvImageNoFlags))
+                                _ = vImagePremultiplyData_RGBA8888(&dstROI, &pDst, vImage_Flags(kvImageNoFlags))
+                                _ = vImagePremultipliedAlphaBlend_BGRA8888(&pTop, &pDst, &pBlend, vImage_Flags(kvImageNoFlags))
+                                _ = vImageUnpremultiplyData_RGBA8888(&pBlend, &uOut, vImage_Flags(kvImageNoFlags))
+
+                                guard let uBase = uOut.data else { return }
+                                let copyBytes = roiW * 4
+                                for row in 0..<roiH {
+                                    memcpy(
+                                        dBase.advanced(by: (dstY0 + row) * dstBuf.rowBytes + dstX0 * 4),
+                                        uBase.advanced(by: row * uOut.rowBytes),
+                                        copyBytes
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return dest
+    }
+
+    private static func appendFloatAudio(
+        samples: [Float],
+        totalFrames: Int,
+        sampleRate: Int,
+        channels: Int,
+        to receiver: AVAssetWriterInput.SampleBufferReceiver
+    ) async throws {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Double(sampleRate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(4 * channels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(4 * channels),
+            mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var desc: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &desc
+        )
+        guard let desc else { return }
+
+        var written = 0
+        while written < totalFrames {
+            let chunkFrames = min(4096, totalFrames - written)
+            let start = written * channels
+            let end = min(samples.count, start + chunkFrames * channels)
+            guard end > start else { break }
+            let slice = Array(samples[start..<end])
+            let actualFrames = slice.count / max(1, channels)
+            if let sb = TranscodePipeline.makeFloatPCMSampleBuffer(
+                samples: slice,
+                frameCount: actualFrames,
+                startFrame: written,
+                sampleRate: sampleRate,
+                channels: channels,
+                formatDescription: desc
+            ) {
+                try await receiver.append(sb)
+            }
+            written += actualFrames
+        }
+    }
+
+    private static func parseInputIndex(from pad: String) -> Int {
+        let first = pad.split(separator: ":").first.map(String.init) ?? pad
+        return Int(first) ?? 0
+    }
+
+    private static func parseStreamSubIndex(from pad: String) -> Int {
+        let parts = pad.split(separator: ":")
+        if parts.count >= 3, let idx = Int(parts[2]) { return idx }
+        return 0
+    }
+
+    private static func writeDataStaged(_ data: Data, to path: String, overwrite: Bool?) async throws {
+        guard let dest = try OutputStaging.prepareDestination(path: path, overwrite: overwrite, allowPipe: true) else {
+            FileHandle.standardOutput.write(data)
+            return
+        }
+        try await OutputStaging.stageAndPublish(to: dest, overwrite: overwrite) { staged in
+            try data.write(to: staged, options: .atomic)
+        }
+    }
 
     private static func copyBGRAPixelBuffer(
         _ buffer: vImage.PixelBuffer<vImage.Interleaved8x4>,
@@ -486,16 +1302,5 @@ public enum FilterComplexPipeline {
                 }
             }
         }
-    }
-
-    private static func openOutputFile(path: String, overwrite: Bool?) throws -> FileDescriptor {
-        if path == "-" || path == "pipe:1" { return .standardOutput }
-        let options: FileDescriptor.OpenOptions = (overwrite == true) ? [.create, .truncate] : [.create, .exclusiveCreate]
-        return try FileDescriptor.open(
-            FilePath(path),
-            .writeOnly,
-            options: options,
-            permissions: [.ownerReadWrite, .groupRead, .otherRead]
-        )
     }
 }

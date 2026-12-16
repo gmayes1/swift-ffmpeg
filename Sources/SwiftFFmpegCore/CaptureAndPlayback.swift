@@ -68,7 +68,13 @@ public enum CaptureAndPlayback {
         session.commitConfiguration()
 
         let delegate = CaptureDelegate()
-        let outURL = URL(filePath: job.outputPath)
+        guard let outURL = try OutputStaging.prepareDestination(
+            path: job.outputPath,
+            overwrite: job.overwriteExisting,
+            allowPipe: false
+        ) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
+        }
         if job.overwriteExisting == true {
             try? FileManager.default.removeItem(at: outURL)
         }

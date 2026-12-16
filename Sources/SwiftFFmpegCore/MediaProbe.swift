@@ -14,6 +14,28 @@ public struct MediaProbe: Encodable, Sendable {
         public let size: String?
         public let bit_rate: String?
         public let tags: [String: String]?
+
+        public init(
+            filename: String,
+            nb_streams: Int,
+            format_name: String,
+            format_long_name: String,
+            start_time: String?,
+            duration: String?,
+            size: String?,
+            bit_rate: String?,
+            tags: [String: String]?
+        ) {
+            self.filename = filename
+            self.nb_streams = nb_streams
+            self.format_name = format_name
+            self.format_long_name = format_long_name
+            self.start_time = start_time
+            self.duration = duration
+            self.size = size
+            self.bit_rate = bit_rate
+            self.tags = tags
+        }
     }
 
     public struct Stream: Encodable, Sendable {
@@ -36,7 +58,57 @@ public struct MediaProbe: Encodable, Sendable {
         public let sample_rate: String?
         public let channels: UInt32?
         public let bits_per_sample: UInt32?
+        public let nb_read_frames: String?
+        public let nb_read_packets: String?
         public let tags: [String: String]?
+
+        public init(
+            index: Int,
+            id: String,
+            codec_name: String?,
+            codec_long_name: String?,
+            codec_type: String,
+            codec_tag_string: String?,
+            media_subtype: String?,
+            width: Int32?,
+            height: Int32?,
+            pix_fmt: String?,
+            r_frame_rate: String?,
+            avg_frame_rate: String?,
+            start_time: String?,
+            duration: String?,
+            bit_rate: String?,
+            sample_fmt: String?,
+            sample_rate: String?,
+            channels: UInt32?,
+            bits_per_sample: UInt32?,
+            nb_read_frames: String? = nil,
+            nb_read_packets: String? = nil,
+            tags: [String: String]? = nil
+        ) {
+            self.index = index
+            self.id = id
+            self.codec_name = codec_name
+            self.codec_long_name = codec_long_name
+            self.codec_type = codec_type
+            self.codec_tag_string = codec_tag_string
+            self.media_subtype = media_subtype
+            self.width = width
+            self.height = height
+            self.pix_fmt = pix_fmt
+            self.r_frame_rate = r_frame_rate
+            self.avg_frame_rate = avg_frame_rate
+            self.start_time = start_time
+            self.duration = duration
+            self.bit_rate = bit_rate
+            self.sample_fmt = sample_fmt
+            self.sample_rate = sample_rate
+            self.channels = channels
+            self.bits_per_sample = bits_per_sample
+            self.nb_read_frames = nb_read_frames
+            self.nb_read_packets = nb_read_packets
+            self.tags = tags
+        }
     }
 
     public struct Chapter: Encodable, Sendable {
@@ -46,21 +118,72 @@ public struct MediaProbe: Encodable, Sendable {
         public let tags: [String: String]?
     }
 
+    public struct Packet: Encodable, Sendable {
+        public let codec_type: String
+        public let stream_index: Int
+        public let pts: Int64?
+        public let pts_time: String?
+        public let dts: Int64?
+        public let dts_time: String?
+        public let duration_time: String?
+        public let size: String
+        public let flags: String
+    }
+
+    public struct Frame: Encodable, Sendable {
+        public let media_type: String
+        public let stream_index: Int
+        public let key_frame: Int
+        public let pkt_pts_time: String?
+        public let pkt_duration_time: String?
+        public let width: Int32?
+        public let height: Int32?
+        public let nb_samples: Int?
+    }
+
     public let streams: [Stream]?
     public let format: Format?
     public let chapters: [Chapter]?
+    public let packets: [Packet]?
+    public let frames: [Frame]?
+
+    public init(
+        streams: [Stream]? = nil,
+        format: Format? = nil,
+        chapters: [Chapter]? = nil,
+        packets: [Packet]? = nil,
+        frames: [Frame]? = nil
+    ) {
+        self.streams = streams
+        self.format = format
+        self.chapters = chapters
+        self.packets = packets
+        self.frames = frames
+    }
 
     public static func inspect(options: ProbeOptions) async throws -> MediaProbe {
-        let full: MediaProbe
+        var resolvedPath = options.path
+        var spooled: PipeInputSpooler.SpooledFile?
+        defer { spooled?.cleanup() }
+
         if options.path == "-" || options.path == "pipe:0" {
-            let spooled = try PipeInputSpooler.spoolStandardInput(formatHint: nil)
-            defer { spooled.cleanup() }
-            full = try await inspect(path: spooled.url.path(percentEncoded: false), displayPath: options.path)
-        } else {
-            full = try await inspect(path: options.path, displayPath: options.path)
+            let s = try PipeInputSpooler.spoolStandardInput(formatHint: nil)
+            spooled = s
+            resolvedPath = s.url.path(percentEncoded: false)
         }
 
-        let filteredStreams: [Stream]?
+        let needsPacketOrFrameInspection = options.showPackets || options.showFrames || options.countPackets || options.countFrames
+        let full = try await inspectResolved(
+            path: resolvedPath,
+            displayPath: options.path,
+            collectPackets: options.showPackets || options.countPackets,
+            collectFrames: options.showFrames || options.countFrames,
+            readIntervals: options.readIntervals,
+            selectStreams: options.selectStreams,
+            needsDeepRead: needsPacketOrFrameInspection
+        )
+
+        var filteredStreams: [Stream]?
         if options.showStreams {
             let all = full.streams ?? []
             filteredStreams = options.selectStreams.map { select(streams: all, specifier: $0) } ?? all
@@ -68,33 +191,67 @@ public struct MediaProbe: Encodable, Sendable {
             filteredStreams = nil
         }
 
+        let allowedIndices = Set((options.selectStreams.map { select(streams: full.streams ?? [], specifier: $0) } ?? (full.streams ?? [])).map(\.index))
+        let filteredPackets: [Packet]? = options.showPackets
+            ? (full.packets ?? []).filter { options.selectStreams == nil || allowedIndices.contains($0.stream_index) }
+            : nil
+        let filteredFrames: [Frame]? = options.showFrames
+            ? (full.frames ?? []).filter { options.selectStreams == nil || allowedIndices.contains($0.stream_index) }
+            : nil
+
         return MediaProbe(
             streams: filteredStreams,
             format: options.showFormat ? full.format : nil,
-            chapters: options.showChapters ? (full.chapters ?? []) : nil
+            chapters: options.showChapters ? (full.chapters ?? []) : nil,
+            packets: filteredPackets,
+            frames: filteredFrames
         )
     }
 
     public static func inspect(path: String) async throws -> MediaProbe {
-        try await inspect(path: path, displayPath: path)
+        try await inspectResolved(
+            path: path,
+            displayPath: path,
+            collectPackets: false,
+            collectFrames: false,
+            readIntervals: nil,
+            selectStreams: nil,
+            needsDeepRead: false
+        )
     }
 
-    private static func inspect(path: String, displayPath: String) async throws -> MediaProbe {
+    private static func inspectResolved(
+        path: String,
+        displayPath: String,
+        collectPackets: Bool,
+        collectFrames: Bool,
+        readIntervals: String?,
+        selectStreams: String?,
+        needsDeepRead: Bool
+    ) async throws -> MediaProbe {
         let url: URL
         var fileSize: Int?
+        var sniffedExt: String?
+
         if path.hasPrefix("http://") || path.hasPrefix("https://"), let remote = URL(string: path) {
             url = remote
         } else {
-            url = URL(filePath: path)
+            url = RemuxPipeline.makeAssetURL(from: path)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true else {
                 throw FFmpegError.inputNotFound(displayPath)
             }
             fileSize = values.fileSize
+            if url.pathExtension.isEmpty, let fh = try? FileHandle(forReadingFrom: url) {
+                defer { try? fh.close() }
+                if let header = try? fh.read(upToCount: 64) {
+                    sniffedExt = PipeInputSpooler.sniffExtension(header: header)
+                }
+            }
         }
 
-        // Check pure-Swift / ImageIO containers first if AVURLAsset cannot open them directly
-        let ext = url.pathExtension.lowercased()
+        let ext = (url.pathExtension.isEmpty ? (sniffedExt ?? "") : url.pathExtension).lowercased()
+
         if ["gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic"].contains(ext),
            let imageProbe = inspectImage(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
             return imageProbe
@@ -103,15 +260,84 @@ public struct MediaProbe: Encodable, Sendable {
            let subProbe = try? inspectSubtitleFile(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
             return subProbe
         }
+
         if ["mkv", "webm"].contains(ext) {
-            return try MatroskaContainer.probe(url: url, displayPath: displayPath)
+            var base = try MatroskaContainer.probe(url: url, displayPath: displayPath)
+            if needsDeepRead {
+                let parsed = try MatroskaContainer.parse(url: url, includePackets: true)
+                let intervals = parseReadIntervals(readIntervals)
+                var mkvPackets: [Packet] = []
+                var pktCounts: [Int: Int] = [:]
+                for p in parsed.packets {
+                    let sIdx = max(0, Int(p.trackNumber) - 1)
+                    let tSec = Double(p.ptsMillis) / 1000.0
+                    if !matchesIntervals(timeSeconds: tSec, intervals: intervals) { continue }
+                    pktCounts[sIdx, default: 0] += 1
+                    if collectPackets {
+                        let codecTypeStr = (base.streams?.first(where: { $0.index == sIdx })?.codec_type) ?? "unknown"
+                        mkvPackets.append(Packet(
+                            codec_type: codecTypeStr,
+                            stream_index: sIdx,
+                            pts: Int64(p.ptsMillis),
+                            pts_time: decimal(tSec, places: 6),
+                            dts: Int64(p.ptsMillis),
+                            dts_time: decimal(tSec, places: 6),
+                            duration_time: p.durationMillis.map { decimal(Double($0) / 1000.0, places: 6) },
+                            size: "\(p.payload.count)",
+                            flags: p.isKeyframe ? "K__" : "___"
+                        ))
+                    }
+                }
+                let updatedStreams = base.streams?.map { s in
+                    Stream(
+                        index: s.index, id: s.id, codec_name: s.codec_name, codec_long_name: s.codec_long_name,
+                        codec_type: s.codec_type, codec_tag_string: s.codec_tag_string, media_subtype: s.media_subtype,
+                        width: s.width, height: s.height, pix_fmt: s.pix_fmt,
+                        r_frame_rate: s.r_frame_rate, avg_frame_rate: s.avg_frame_rate,
+                        start_time: s.start_time, duration: s.duration, bit_rate: s.bit_rate,
+                        sample_fmt: s.sample_fmt, sample_rate: s.sample_rate, channels: s.channels,
+                        bits_per_sample: s.bits_per_sample,
+                        nb_read_frames: collectFrames ? "\(pktCounts[s.index] ?? 0)" : nil,
+                        nb_read_packets: collectPackets ? "\(pktCounts[s.index] ?? 0)" : nil,
+                        tags: s.tags
+                    )
+                }
+                base = MediaProbe(
+                    streams: updatedStreams,
+                    format: base.format,
+                    chapters: base.chapters,
+                    packets: collectPackets ? mkvPackets : nil,
+                    frames: nil
+                )
+            }
+            return base
         }
+
         if ["ts", "m2ts"].contains(ext) {
             return try MpegTSContainer.probe(url: url, displayPath: displayPath)
         }
 
+        var tempSymlinkDir: URL?
+        defer {
+            if let dir = tempSymlinkDir {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+        var assetURL = url
+        if url.isFileURL && url.pathExtension.isEmpty && !ext.isEmpty {
+            let dir = FileManager.default.temporaryDirectory
+                .appending(component: "swift-ffmpeg-probe-" + UUID().uuidString, directoryHint: .isDirectory)
+            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)) != nil {
+                let link = dir.appending(component: "input.\(ext)")
+                if (try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)) != nil {
+                    tempSymlinkDir = dir
+                    assetURL = link
+                }
+            }
+        }
+
         let asset = AVURLAsset(
-            url: url,
+            url: assetURL,
             options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
         )
         let (tracks, duration, commonMetadata) = try await asset.load(
@@ -119,6 +345,25 @@ public struct MediaProbe: Encodable, Sendable {
             .duration,
             .commonMetadata
         )
+
+        var packetCounts: [Int: Int] = [:]
+        var frameCounts: [Int: Int] = [:]
+        var collectedPackets: [Packet] = []
+        var collectedFrames: [Frame] = []
+
+        if collectPackets || collectFrames {
+            let intervals = parseReadIntervals(readIntervals)
+            if collectPackets {
+                let (pkts, counts) = try await inspectAVPackets(asset: asset, tracks: tracks, intervals: intervals)
+                collectedPackets = pkts
+                packetCounts = counts
+            }
+            if collectFrames {
+                let (frms, counts) = try await inspectAVFrames(asset: asset, tracks: tracks, intervals: intervals)
+                collectedFrames = frms
+                frameCounts = counts
+            }
+        }
 
         var streams: [Stream] = []
         streams.reserveCapacity(tracks.count)
@@ -177,6 +422,8 @@ public struct MediaProbe: Encodable, Sendable {
                 sample_rate: audioASBD.map { decimal($0.mSampleRate, places: 0) },
                 channels: audioASBD?.mChannelsPerFrame,
                 bits_per_sample: audioASBD.flatMap { $0.mBitsPerChannel > 0 ? $0.mBitsPerChannel : nil },
+                nb_read_frames: collectFrames ? "\(frameCounts[index] ?? 0)" : nil,
+                nb_read_packets: collectPackets ? "\(packetCounts[index] ?? 0)" : nil,
                 tags: trackTags.isEmpty ? nil : trackTags
             ))
         }
@@ -205,7 +452,9 @@ public struct MediaProbe: Encodable, Sendable {
                 bit_rate: bitRateString,
                 tags: formatTags.isEmpty ? nil : formatTags
             ),
-            chapters: chapters.isEmpty ? nil : chapters
+            chapters: chapters.isEmpty ? nil : chapters,
+            packets: collectPackets ? collectedPackets : nil,
+            frames: collectFrames ? collectedFrames : nil
         )
     }
 
@@ -231,14 +480,29 @@ public struct MediaProbe: Encodable, Sendable {
             return String(decoding: rawData, as: UTF8.self) + "\n"
         }
 
-        if let formatKeys = showEntries["format"], !formatKeys.isEmpty,
-           let fmt = root["format"] as? [String: Any] {
-            root["format"] = fmt.filter { formatKeys.contains($0.key) }
+        func filterDict(_ dict: [String: Any], section: String) -> [String: Any] {
+            if let keys = showEntries[section], !keys.isEmpty {
+                return dict.filter { keys.contains($0.key) }
+            }
+            return dict
         }
-        if let streamKeys = showEntries["stream"], !streamKeys.isEmpty,
-           let arr = root["streams"] as? [[String: Any]] {
-            root["streams"] = arr.map { dict in dict.filter { streamKeys.contains($0.key) } }
+
+        if let fmt = root["format"] as? [String: Any] {
+            root["format"] = filterDict(fmt, section: "format")
         }
+        if let arr = root["streams"] as? [[String: Any]] {
+            root["streams"] = arr.map { filterDict($0, section: "stream") }
+        }
+        if let chaps = root["chapters"] as? [[String: Any]] {
+            root["chapters"] = chaps.map { filterDict($0, section: "chapter") }
+        }
+        if let pkts = root["packets"] as? [[String: Any]] {
+            root["packets"] = pkts.map { filterDict($0, section: "packet") }
+        }
+        if let frms = root["frames"] as? [[String: Any]] {
+            root["frames"] = frms.map { filterDict($0, section: "frame") }
+        }
+
         let filteredData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         return String(decoding: filteredData, as: UTF8.self) + "\n"
     }
@@ -248,6 +512,9 @@ public struct MediaProbe: Encodable, Sendable {
         let format = options.outputFormat
         let streamAllow = options.showEntries["stream"]
         let formatAllow = options.showEntries["format"]
+        let chapterAllow = options.showEntries["chapter"]
+        let packetAllow = options.showEntries["packet"]
+        let frameAllow = options.showEntries["frame"]
 
         func appendFields(_ pairs: [(String, String)], section: String, allow: Set<String>?) {
             let filtered = pairs.filter { key, _ in
@@ -268,6 +535,39 @@ public struct MediaProbe: Encodable, Sendable {
             }
         }
 
+        if let packets {
+            for pkt in packets {
+                var pairs: [(String, String)] = [
+                    ("codec_type", pkt.codec_type),
+                    ("stream_index", "\(pkt.stream_index)"),
+                ]
+                if let pts = pkt.pts { pairs.append(("pts", "\(pts)")) }
+                if let ptsTime = pkt.pts_time { pairs.append(("pts_time", ptsTime)) }
+                if let dts = pkt.dts { pairs.append(("dts", "\(dts)")) }
+                if let dtsTime = pkt.dts_time { pairs.append(("dts_time", dtsTime)) }
+                if let dur = pkt.duration_time { pairs.append(("duration_time", dur)) }
+                pairs.append(("size", pkt.size))
+                pairs.append(("flags", pkt.flags))
+                appendFields(pairs, section: "packet", allow: packetAllow)
+            }
+        }
+
+        if let frames {
+            for frm in frames {
+                var pairs: [(String, String)] = [
+                    ("media_type", frm.media_type),
+                    ("stream_index", "\(frm.stream_index)"),
+                    ("key_frame", "\(frm.key_frame)"),
+                ]
+                if let ptsTime = frm.pkt_pts_time { pairs.append(("pkt_pts_time", ptsTime)) }
+                if let dur = frm.pkt_duration_time { pairs.append(("pkt_duration_time", dur)) }
+                if let w = frm.width { pairs.append(("width", "\(w)")) }
+                if let h = frm.height { pairs.append(("height", "\(h)")) }
+                if let n = frm.nb_samples { pairs.append(("nb_samples", "\(n)")) }
+                appendFields(pairs, section: "frame", allow: frameAllow)
+            }
+        }
+
         if let streams {
             for stream in streams {
                 var pairs: [(String, String)] = [
@@ -276,29 +576,205 @@ public struct MediaProbe: Encodable, Sendable {
                     ("codec_name", stream.codec_name ?? "unknown"),
                     ("codec_type", stream.codec_type),
                 ]
+                if let cl = stream.codec_long_name { pairs.append(("codec_long_name", cl)) }
+                if let ct = stream.codec_tag_string { pairs.append(("codec_tag_string", ct)) }
                 if let w = stream.width { pairs.append(("width", "\(w)")) }
                 if let h = stream.height { pairs.append(("height", "\(h)")) }
+                if let pf = stream.pix_fmt { pairs.append(("pix_fmt", pf)) }
                 if let fps = stream.r_frame_rate { pairs.append(("r_frame_rate", fps)) }
+                if let afps = stream.avg_frame_rate { pairs.append(("avg_frame_rate", afps)) }
+                if let sf = stream.sample_fmt { pairs.append(("sample_fmt", sf)) }
                 if let sr = stream.sample_rate { pairs.append(("sample_rate", sr)) }
                 if let ch = stream.channels { pairs.append(("channels", "\(ch)")) }
+                if let bps = stream.bits_per_sample { pairs.append(("bits_per_sample", "\(bps)")) }
+                if let st = stream.start_time { pairs.append(("start_time", st)) }
                 if let dur = stream.duration { pairs.append(("duration", dur)) }
+                if let br = stream.bit_rate { pairs.append(("bit_rate", br)) }
+                if let rf = stream.nb_read_frames { pairs.append(("nb_read_frames", rf)) }
+                if let rp = stream.nb_read_packets { pairs.append(("nb_read_packets", rp)) }
+                if let tags = stream.tags {
+                    for k in tags.keys.sorted() {
+                        if let v = tags[k] { pairs.append(("TAG:\(k)", v)) }
+                    }
+                }
                 appendFields(pairs, section: "stream", allow: streamAllow)
             }
         }
 
+        if let chapters {
+            for ch in chapters {
+                var pairs: [(String, String)] = [("id", "\(ch.id)")]
+                if let st = ch.start_time { pairs.append(("start_time", st)) }
+                if let et = ch.end_time { pairs.append(("end_time", et)) }
+                if let tags = ch.tags {
+                    for k in tags.keys.sorted() {
+                        if let v = tags[k] { pairs.append(("TAG:\(k)", v)) }
+                    }
+                }
+                appendFields(pairs, section: "chapter", allow: chapterAllow)
+            }
+        }
+
         if let fmt = self.format {
-            let pairs: [(String, String)] = [
+            var pairs: [(String, String)] = [
                 ("filename", fmt.filename),
                 ("nb_streams", "\(fmt.nb_streams)"),
                 ("format_name", fmt.format_name),
+                ("format_long_name", fmt.format_long_name),
+                ("start_time", fmt.start_time ?? "0.000000"),
                 ("duration", fmt.duration ?? "N/A"),
                 ("size", fmt.size ?? "N/A"),
                 ("bit_rate", fmt.bit_rate ?? "N/A"),
             ]
+            if let tags = fmt.tags {
+                for k in tags.keys.sorted() {
+                    if let v = tags[k] { pairs.append(("TAG:\(k)", v)) }
+                }
+            }
             appendFields(pairs, section: "format", allow: formatAllow)
         }
 
         return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: - Packet & Frame Inspection
+
+    private struct ReadInterval {
+        let start: Double?
+        let end: Double?
+    }
+
+    private static func parseReadIntervals(_ raw: String?) -> [ReadInterval] {
+        guard let raw, !raw.isEmpty else { return [] }
+        return raw.split(separator: ",").map { item in
+            let parts = item.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let start = parts.first.flatMap { $0.isEmpty ? nil : CLIParser.parseTimestamp($0) }
+            var end: Double?
+            if parts.count == 2 {
+                let rhs = parts[1]
+                if rhs.hasPrefix("+"), let dur = CLIParser.parseTimestamp(String(rhs.dropFirst())) {
+                    end = (start ?? 0.0) + dur
+                } else if !rhs.isEmpty, let explicitEnd = CLIParser.parseTimestamp(rhs) {
+                    end = explicitEnd
+                }
+            }
+            return ReadInterval(start: start, end: end)
+        }
+    }
+
+    private static func matchesIntervals(timeSeconds: Double, intervals: [ReadInterval]) -> Bool {
+        if intervals.isEmpty { return true }
+        return intervals.contains { iv in
+            let afterStart = iv.start.map { timeSeconds >= $0 } ?? true
+            let beforeEnd = iv.end.map { timeSeconds <= $0 } ?? true
+            return afterStart && beforeEnd
+        }
+    }
+
+    private static func inspectAVPackets(
+        asset: AVURLAsset,
+        tracks: [AVAssetTrack],
+        intervals: [ReadInterval]
+    ) async throws -> ([Packet], [Int: Int]) {
+        let reader = try AVAssetReader(asset: asset)
+        var outputs: [(Int, String, AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>)] = []
+        for (idx, track) in tracks.enumerated() {
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            outputs.append((idx, codecType(track.mediaType), reader.outputProvider(for: out)))
+        }
+        try reader.start()
+
+        var packets: [Packet] = []
+        var counts: [Int: Int] = [:]
+        for (idx, cType, provider) in outputs {
+            while let sample = try await provider.next() {
+                let pts = sample.presentationTimeStamp
+                let ptsSec = pts.seconds.isFinite ? pts.seconds : 0.0
+                if !matchesIntervals(timeSeconds: ptsSec, intervals: intervals) { continue }
+                counts[idx, default: 0] += 1
+
+                var sizeBytes = 0
+                var dts = pts
+                var isSync = true
+                sample.withUnsafeSampleBuffer { cmBuf in
+                    sizeBytes = CMSampleBufferGetTotalSampleSize(cmBuf)
+                    dts = CMSampleBufferGetDecodeTimeStamp(cmBuf)
+                    if let arr = CMSampleBufferGetSampleAttachmentsArray(cmBuf, createIfNecessary: false) as? [[CFString: Any]],
+                       let first = arr.first,
+                       let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+                        isSync = !notSync
+                    }
+                }
+                let dur = sample.duration
+                packets.append(Packet(
+                    codec_type: cType,
+                    stream_index: idx,
+                    pts: pts.isValid ? pts.value : nil,
+                    pts_time: seconds(pts),
+                    dts: dts.isValid ? dts.value : nil,
+                    dts_time: dts.isValid ? seconds(dts) : seconds(pts),
+                    duration_time: dur.isValid ? seconds(dur) : nil,
+                    size: "\(sizeBytes)",
+                    flags: isSync ? "K__" : "___"
+                ))
+            }
+        }
+        try AssetReaderGuard.verifyCompleted(reader, context: "packet inspection")
+        return (packets, counts)
+    }
+
+    private static func inspectAVFrames(
+        asset: AVURLAsset,
+        tracks: [AVAssetTrack],
+        intervals: [ReadInterval]
+    ) async throws -> ([Frame], [Int: Int]) {
+        let reader = try AVAssetReader(asset: asset)
+        var outputs: [(Int, AVMediaType, AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>)] = []
+        for (idx, track) in tracks.enumerated() {
+            let settings: [String: any Sendable]? = switch track.mediaType {
+            case .video: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            case .audio: [AVFormatIDKey: kAudioFormatLinearPCM]
+            default: nil
+            }
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+            outputs.append((idx, track.mediaType, reader.outputProvider(for: out)))
+        }
+        try reader.start()
+
+        var frames: [Frame] = []
+        var counts: [Int: Int] = [:]
+        for (idx, mType, provider) in outputs {
+            while let sample = try await provider.next() {
+                let pts = sample.presentationTimeStamp
+                let ptsSec = pts.seconds.isFinite ? pts.seconds : 0.0
+                if !matchesIntervals(timeSeconds: ptsSec, intervals: intervals) { continue }
+                counts[idx, default: 0] += 1
+
+                var width: Int32?
+                var height: Int32?
+                var nbSamples: Int?
+                sample.withUnsafeSampleBuffer { cmBuf in
+                    if let pb = CMSampleBufferGetImageBuffer(cmBuf) {
+                        width = Int32(CVPixelBufferGetWidth(pb))
+                        height = Int32(CVPixelBufferGetHeight(pb))
+                    } else if mType == .audio {
+                        nbSamples = CMSampleBufferGetNumSamples(cmBuf)
+                    }
+                }
+                frames.append(Frame(
+                    media_type: codecType(mType),
+                    stream_index: idx,
+                    key_frame: mType == .video ? 1 : 1,
+                    pkt_pts_time: seconds(pts),
+                    pkt_duration_time: sample.duration.isValid ? seconds(sample.duration) : nil,
+                    width: width,
+                    height: height,
+                    nb_samples: nbSamples
+                ))
+            }
+        }
+        try AssetReaderGuard.verifyCompleted(reader, context: "frame inspection")
+        return (frames, counts)
     }
 
     // MARK: - Non-AVFoundation Probing
@@ -558,8 +1034,10 @@ public struct MediaProbe: Encodable, Sendable {
         if isFloat {
             return asbd.mBitsPerChannel == 64 ? "dbl" : "flt"
         }
+        let isSigned = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
         switch asbd.mBitsPerChannel {
-        case 8: return "u8"
+        case 8: return isSigned ? "s8" : "u8"
+        case 24: return "s24"
         case 32: return "s32"
         default: return "s16"
         }

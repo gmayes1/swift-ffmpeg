@@ -3,11 +3,90 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import Synchronization
 import System
 import VideoToolbox
 
 public enum TranscodePipeline {
-    public static func run(job: TranscodeJob) async throws {
+    public final class NormalizedJobScope {
+        public let inputs: [InputSpec]
+        private let tempDirs: [URL]
+        private let spooledInputs: [PipeInputSpooler.SpooledFile]
+
+        private init(inputs: [InputSpec], tempDirs: [URL], spooledInputs: [PipeInputSpooler.SpooledFile]) {
+            self.inputs = inputs
+            self.tempDirs = tempDirs
+            self.spooledInputs = spooledInputs
+        }
+
+        public func cleanup() {
+            for s in spooledInputs { s.cleanup() }
+            for dir in tempDirs { try? FileManager.default.removeItem(at: dir) }
+        }
+
+        public static func prepare(inputs: [InputSpec]) async throws -> NormalizedJobScope {
+            var normalized: [InputSpec] = []
+            var tempDirs: [URL] = []
+            var spooled: [PipeInputSpooler.SpooledFile] = []
+
+            do {
+                for (idx, rawInput) in inputs.enumerated() {
+                    var input = rawInput
+                    if let fmt = input.format {
+                        input.format = Capabilities.normalizeFormatAlias(fmt)
+                    }
+
+                    if (input.path == "-" || input.path == "pipe:0") && input.format != "rawvideo" {
+                        let s = try PipeInputSpooler.spoolStandardInput(formatHint: input.format)
+                        spooled.append(s)
+                        input.path = s.url.path(percentEncoded: false)
+                    }
+
+                    let effFmt = (input.format ?? URL(filePath: input.path).pathExtension).lowercased()
+                    let isNonAVContainer = ["mkv", "webm", "ts", "m2ts", "mpegts"].contains(effFmt)
+                    if isNonAVContainer && input.format != "rawvideo" && input.format != "lavfi" && input.format != "image2" {
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(component: "swift-ffmpeg-in-\(idx)-" + UUID().uuidString, directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+
+                        let stagedMOV = dir.appending(component: "normalized.mov").path(percentEncoded: false)
+                        var demuxJob = TranscodeJob(inputPath: input.path, outputPath: stagedMOV)
+                        demuxJob.inputFormat = effFmt
+                        demuxJob.outputFormat = "mov"
+                        demuxJob.overwriteExisting = true
+                        if effFmt == "mkv" || effFmt == "webm" {
+                            try await MatroskaContainer.remuxToAVFoundation(job: demuxJob)
+                        } else {
+                            try await MpegTSContainer.remuxToAVFoundation(job: demuxJob)
+                        }
+                        input.path = stagedMOV
+                        input.format = nil
+                    }
+
+                    normalized.append(input)
+                }
+            } catch {
+                for s in spooled { s.cleanup() }
+                for dir in tempDirs { try? FileManager.default.removeItem(at: dir) }
+                throw error
+            }
+
+            return NormalizedJobScope(inputs: normalized, tempDirs: tempDirs, spooledInputs: spooled)
+        }
+    }
+
+    public static func run(job rawJob: TranscodeJob) async throws {
+        var job = rawJob
+        if let outFmt = job.outputFormat {
+            job.outputFormat = Capabilities.normalizeFormatAlias(outFmt)
+        }
+        job.inputs = job.inputs.map { spec in
+            var copy = spec
+            if let f = copy.format { copy.format = Capabilities.normalizeFormatAlias(f) }
+            return copy
+        }
+
         // 0. Complex multi-input filtergraph (-filter_complex)
         if job.filterComplex != nil {
             try await FilterComplexPipeline.run(job: job)
@@ -28,64 +107,114 @@ public enum TranscodePipeline {
             return
         }
 
-        // 2. Null sink
-        if outExt == "null" || job.outputPath == "/dev/null" {
-            try await runNullSink(job: job)
+        // 2. Subtitle conversion or extraction (.srt, .vtt, .ass) when no secondary media muxing
+        let inExt = (job.inputFormat ?? URL(filePath: job.inputPath).pathExtension).lowercased()
+        let isPureSubtitleOut = SubtitlePipeline.subtitleExtensions.contains(outExt)
+        let isPureSubtitleIn = SubtitlePipeline.subtitleExtensions.contains(inExt) && job.inputs.count == 1
+        if isPureSubtitleIn || isPureSubtitleOut {
+            if isPureSubtitleOut {
+                let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+                defer { scope.cleanup() }
+                var normJob = job
+                normJob.inputs = scope.inputs
+                try await SubtitlePipeline.run(job: normJob)
+            } else {
+                try await SubtitlePipeline.run(job: job)
+            }
             return
         }
 
-        // 3. Raw PCM audio output (s16le, f32le, etc.)
+        // 3. Fast single-pass container passthrough remuxing for MKV/TS -> MP4/MOV or MP4/MOV -> MKV/TS/HLS
+        let hasNoVideoTransforms = (job.videoCodec == nil || job.videoCodec == "copy")
+            && job.videoFilterGraph == nil
+            && job.outputDimensions == nil
+            && job.outputFrameRate == nil
+            && job.videoBitrate == nil
+            && job.videoQuality == nil
+            && job.videoProfile == nil
+            && job.videoLevel == nil
+            && job.preset == nil
+            && job.maxVideoFrames == nil
+        let hasNoAudioTransforms = (job.audioCodec == nil || job.audioCodec == "copy")
+            && job.audioFilterGraph == nil
+            && job.sampleRate == nil
+            && job.channels == nil
+            && job.audioBitrate == nil
+            && job.maxAudioFrames == nil
+        let hasNoTimingOrMulti = job.inputs.count == 1
+            && (job.inputs[0].streamLoop ?? 0) == 0
+            && job.inputFormat != "lavfi"
+            && job.inputFormat != "rawvideo"
+            && job.inputFormat != "image2"
+            && !ImageFormatPipeline.imageExtensions.contains(inExt)
+            && !ImageFormatPipeline.imageExtensions.contains(outExt)
+            && outExt != "rawvideo"
+            && outExt != "null"
+            && job.outputPath != "/dev/null"
+            && AudioSampleFormat(ffmpegFormat: outExt) == nil
+
+        if hasNoTimingOrMulti && job.inputPath != "-" && job.inputPath != "pipe:0" {
+            if ["mkv", "webm"].contains(inExt) && ["mp4", "mov", "m4a", "m4v"].contains(outExt) && (hasNoVideoTransforms || job.videoCodec == nil) {
+                try await MatroskaContainer.remuxToAVFoundation(job: job)
+                return
+            }
+            if ["ts", "m2ts"].contains(inExt) && ["mp4", "mov", "m4a", "m4v"].contains(outExt) && (hasNoVideoTransforms || job.videoCodec == nil) {
+                try await MpegTSContainer.remuxToAVFoundation(job: job)
+                return
+            }
+            if !["mkv", "webm", "ts", "m2ts"].contains(inExt) {
+                if ["mkv", "webm"].contains(outExt) && hasNoVideoTransforms && hasNoAudioTransforms {
+                    try await MatroskaContainer.muxFromAsset(job: job)
+                    return
+                }
+                if ["hls", "m3u8"].contains(outExt) && hasNoVideoTransforms && hasNoAudioTransforms {
+                    try await MpegTSContainer.muxHLS(job: job)
+                    return
+                }
+                if ["ts", "m2ts"].contains(outExt) && hasNoVideoTransforms && hasNoAudioTransforms {
+                    try await MpegTSContainer.muxFromAsset(job: job)
+                    return
+                }
+            }
+        }
+
+        // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls with filters/transcoding
+        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls"].contains(outExt) {
+            try await runStagedCustomContainer(job: job, outExt: outExt)
+            return
+        }
+
+        // 5. Null sink
+        if outExt == "null" || job.outputPath == "/dev/null" {
+            let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+            defer { scope.cleanup() }
+            var normJob = job
+            normJob.inputs = scope.inputs
+            try await runNullSink(job: normJob)
+            return
+        }
+
+        // 6. Normalize inputs (pipe:0 spooling & MKV/TS -> temp MOV demux) once upfront
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        job.inputs = scope.inputs
+
+        // 7. Raw PCM audio output (s16le, f32le, etc.)
         if AudioSampleFormat(ffmpegFormat: outExt) != nil {
             try await AudioPipeline.decodeToRawPCM(job: job)
             return
         }
 
-        // 4. lavfi synthetic source -> Container / Image / GIF / Rawvideo
+        // 8. lavfi synthetic source -> Container / Image / GIF / Rawvideo
         if job.inputFormat == "lavfi" {
             try await runLavfiPipeline(job: job, outExt: outExt)
             return
         }
 
-        // 5. Subtitle conversion or extraction (.srt, .vtt, .ass)
-        let inExt = (job.inputFormat ?? URL(filePath: job.inputPath).pathExtension).lowercased()
-        if SubtitlePipeline.subtitleExtensions.contains(inExt) || SubtitlePipeline.subtitleExtensions.contains(outExt) {
-            try await SubtitlePipeline.run(job: job)
-            return
-        }
-
-        // 6. Image / sequence input -> Container / GIF / Image / Rawvideo
-        if job.inputFormat == "image2" || ImageFormatPipeline.imageExtensions.contains(inExt) {
+        // 9. Image / sequence input -> Container / GIF / Image / Rawvideo
+        let normInExt = (job.inputFormat ?? URL(filePath: job.inputPath).pathExtension).lowercased()
+        if job.inputFormat == "image2" || ImageFormatPipeline.imageExtensions.contains(normInExt) {
             try await ImageFormatPipeline.runImageInputPipeline(job: job)
-            return
-        }
-
-        // 7. Spool pipe:0 non-rawvideo inputs cleanly
-        if job.inputPath == "-" || job.inputPath == "pipe:0" {
-            let spooled = try PipeInputSpooler.spoolStandardInput(formatHint: job.inputFormat)
-            defer { spooled.cleanup() }
-            var spooledJob = job
-            spooledJob.inputPath = spooled.url.path(percentEncoded: false)
-            try await run(job: spooledJob)
-            return
-        }
-
-        // 8. Matroska / WebM demux or mux
-        if ["mkv", "webm"].contains(inExt) && !["mkv", "webm", "rawvideo", "null"].contains(outExt) && !ImageFormatPipeline.imageExtensions.contains(outExt) {
-            try await MatroskaContainer.remuxToAVFoundation(job: job)
-            return
-        }
-        if outExt == "mkv" || outExt == "webm" {
-            try await MatroskaContainer.muxFromAsset(job: job)
-            return
-        }
-
-        // 9. MPEG-TS and HLS output
-        if outExt == "hls" || outExt == "m3u8" {
-            try await MpegTSContainer.muxHLS(job: job)
-            return
-        }
-        if outExt == "ts" || outExt == "m2ts" || outExt == "mpegts" {
-            try await MpegTSContainer.muxFromAsset(job: job)
             return
         }
 
@@ -107,21 +236,12 @@ public enum TranscodePipeline {
             return
         }
 
-        // 13. Pure passthrough remux check
-        let isVideoCopy = (job.videoCodec == nil || job.videoCodec == "copy")
-            && job.videoFilterGraph == nil
-            && job.outputDimensions == nil
-            && job.outputFrameRate == nil
-            && job.videoBitrate == nil
-            && job.maxVideoFrames == nil
-        let isAudioCopy = (job.audioCodec == nil || job.audioCodec == "copy")
-            && job.audioFilterGraph == nil
-            && job.sampleRate == nil
-            && job.channels == nil
-            && job.audioBitrate == nil
-            && job.maxAudioFrames == nil
-
-        if isVideoCopy && isAudioCopy && job.videoCodec == "copy" && (job.audioCodec == "copy" || job.disableAudio) {
+        // 13. Pure passthrough remux check (multi-input or single-input with -c copy)
+        if hasNoVideoTransforms && hasNoAudioTransforms
+            && job.inputs.count == 1
+            && (job.inputs[0].streamLoop ?? 0) == 0
+            && job.videoCodec == "copy"
+            && (job.audioCodec == "copy" || job.disableAudio) {
             try await RemuxPipeline.remux(
                 input: job.inputPath,
                 output: job.outputPath,
@@ -138,8 +258,47 @@ public enum TranscodePipeline {
             return
         }
 
-        // 14. Full Container-to-Container Transcode
+        // 14. Full Container-to-Container (or multi-input) Transcode
         try await transcodeContainer(job: job)
+    }
+
+    private static func runStagedCustomContainer(job: TranscodeJob, outExt: String) async throws {
+        _ = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: outExt != "m3u8" && outExt != "hls")
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-out-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let stagedMOV = tempDir.appending(component: "intermediate.mov").path(percentEncoded: false)
+        var intermediateJob = job
+        intermediateJob.outputPath = stagedMOV
+        intermediateJob.outputFormat = "mov"
+        intermediateJob.overwriteExisting = true
+        // Preserve Opus / FLAC / Vorbis compat or convert smoothly via MOV/PCM when targeting Matroska
+        if intermediateJob.videoCodec == nil { intermediateJob.videoCodec = "h264" }
+        if intermediateJob.audioCodec == nil {
+            intermediateJob.audioCodec = (outExt == "webm") ? "opus" : "aac"
+        }
+        try await run(job: intermediateJob)
+
+        var muxJob = job
+        muxJob.inputs = [InputSpec(path: stagedMOV)]
+        muxJob.videoCodec = "copy"
+        muxJob.audioCodec = "copy"
+        muxJob.videoFilterGraph = nil
+        muxJob.audioFilterGraph = nil
+        muxJob.filterComplex = nil
+        muxJob.startTimeSeconds = nil
+        muxJob.durationSeconds = nil
+        muxJob.toTimeSeconds = nil
+
+        if outExt == "mkv" || outExt == "webm" {
+            try await MatroskaContainer.muxFromAsset(job: muxJob)
+        } else if outExt == "m3u8" || outExt == "hls" {
+            try await MpegTSContainer.muxHLS(job: muxJob)
+        } else {
+            try await MpegTSContainer.muxFromAsset(job: muxJob)
+        }
     }
 
     // MARK: - Lavfi Generator Pipeline
@@ -151,63 +310,108 @@ public enum TranscodePipeline {
             case let .sine(_, r, c, d), let .anullsrc(r, c, d), let .anoisesrc(_, r, c, d): (r, c, d)
             default: (44_100, 1, 5.0)
             }
-            let outRate = job.sampleRate ?? srcRate
+            let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
+            let outCodec = job.audioCodec ?? defaultAudioCodec(for: fileType)
+            var outRate = job.sampleRate ?? srcRate
+            if outCodec.lowercased() == "opus" { outRate = AudioPipeline.snapOpusSampleRate(outRate) }
             let outCh = job.channels ?? srcCh
-            let totalFrames = Int(((job.durationSeconds ?? dur) * Double(srcRate)).rounded())
+            let totalSrcFrames = Int(((job.durationSeconds ?? dur) * Double(srcRate)).rounded())
             let filters = try AudioFilter.parseChain(job.audioFilterGraph)
             let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(outRate), channels: outCh)
 
-            let destination = URL(filePath: job.outputPath)
+            guard let destination = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: false) else {
+                throw FFmpegError.outputCancelledExisting(job.outputPath)
+            }
             var cursor = 0
+            var flushedTail = false
             try await writeFloatAudioContainer(
-                totalFrames: totalFrames,
+                totalFrames: max(1, Int((Double(totalSrcFrames) * Double(outRate) / Double(srcRate)).rounded()) * 4),
                 sampleRate: outRate,
                 channels: outCh,
                 destination: destination,
                 formatExtension: outExt,
                 job: job
-            ) { frameCount in
-                var samples = LavfiGenerator.generateAudioFloatSamples(source: src, startSampleFrame: cursor, frameCount: frameCount)
-                if !dsp.isIdentity { dsp.process(&samples) }
-                cursor += frameCount
-                return samples
+            ) { reqFrames in
+                while true {
+                    if cursor >= totalSrcFrames {
+                        if !flushedTail {
+                            flushedTail = true
+                            return dsp.flush()
+                        }
+                        return []
+                    }
+                    let srcNeeded = max(1, Int((Double(reqFrames) * Double(srcRate) / Double(outRate)).rounded()))
+                    let chunkSrc = min(srcNeeded, totalSrcFrames - cursor)
+                    var samples = LavfiGenerator.generateAudioFloatSamples(source: src, startSampleFrame: cursor, frameCount: chunkSrc)
+                    cursor += chunkSrc
+                    if outRate != srcRate || outCh != srcCh {
+                        samples = (try? AudioPipeline.resampleFloatSamples(
+                            samples, fromRate: srcRate, fromChannels: srcCh, toRate: outRate, toChannels: outCh
+                        )) ?? samples
+                    }
+                    if !dsp.isIdentity {
+                        dsp.process(&samples)
+                    }
+                    if !samples.isEmpty {
+                        return samples
+                    }
+                }
             }
             return
         }
 
         // Video lavfi -> RGBA buffer -> reuse rawvideo/image/container pipelines
         let (dims, fps, dur): (VideoDimensions, Double, Double) = switch src {
-        case let .testsrc(d, f, l), let .rgbtestsrc(d, f, l), let .color(_, d, f, l): (d, f, l)
+        case let .testsrc(d, f, l),
+             let .testsrc2(d, f, l),
+             let .smptebars(d, f, l),
+             let .rgbtestsrc(d, f, l),
+             let .color(_, d, f, l): (d, f, l)
         default: (try VideoDimensions(width: 320, height: 240), 25.0, 5.0)
         }
-        let targetFPS = job.outputFrameRate ?? fps
-        let totalFrames = min(job.maxVideoFrames ?? Int.max, max(1, Int(((job.durationSeconds ?? dur) * targetFPS).rounded())))
         let filters = try VideoFilter.parseChain(job.videoFilterGraph)
         let processor = VideoFilterProcessor(filters: filters, explicitOutputSize: job.outputDimensions)
+        let targetFPS = job.outputFrameRate ?? processor.targetFPS(defaultFPS: fps) ?? fps
+        let totalFrames = min(job.maxVideoFrames ?? Int.max, max(1, Int(((job.durationSeconds ?? dur) * targetFPS).rounded())))
 
         if ImageFormatPipeline.imageExtensions.contains(outExt) {
             var rgba = [UInt8]()
-            var framesBGRA: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
-            let captureCount = (outExt == "gif" && !job.outputPath.contains("%")) ? totalFrames : 1
-            for i in 0..<captureCount {
-                LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: i, into: &rgba)
-                let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
-                framesBGRA.append(processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS))
+            let isSequence = job.outputPath.contains("%")
+            if outExt == "gif" && !isSequence {
+                var framesBGRA: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+                for i in 0..<totalFrames {
+                    LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: i, into: &rgba)
+                    let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
+                    framesBGRA.append(processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS, frameIndex: i))
+                }
+                let data = try ImageFormatPipeline.encodeAnimatedGIF(framesBGRA: framesBGRA, fps: targetFPS)
+                try await writeDataStaged(data, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
             }
-            let data = (outExt == "gif" && framesBGRA.count > 1)
-                ? try ImageFormatPipeline.encodeAnimatedGIF(framesBGRA: framesBGRA, fps: targetFPS)
-                : try processor.encodeImage(from: framesBGRA[0], formatExtension: outExt)
-            try data.write(to: URL(filePath: job.outputPath), options: .atomic)
+            if isSequence {
+                for i in 0..<totalFrames {
+                    LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: i, into: &rgba)
+                    let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
+                    let proc = processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS, frameIndex: i)
+                    let data = try processor.encodeImage(from: proc, formatExtension: outExt)
+                    let path = formatSequencePath(pattern: job.outputPath, index: i + 1)
+                    try await writeDataStaged(data, to: path, overwrite: job.overwriteExisting)
+                }
+                return
+            }
+            LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: 0, into: &rgba)
+            let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
+            let proc = processor.processBuffer(bgra, timeSeconds: 0, frameIndex: 0)
+            let data = try processor.encodeImage(from: proc, formatExtension: outExt)
+            try await writeDataStaged(data, to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
 
         if outExt == "rawvideo" {
             let outFormat = job.outputPixelFormat ?? .rgba
             let outDims = processor.outputDimensions(for: dims)
-            let fd: FileDescriptor = (job.outputPath == "-" || job.outputPath == "pipe:1")
-                ? .standardOutput
-                : try FileDescriptor.open(FilePath(job.outputPath), .writeOnly, options: [.create, .truncate], permissions: [.ownerReadWrite, .groupRead, .otherRead])
-            defer { if job.outputPath != "-" && job.outputPath != "pipe:1" { try? fd.close() } }
+            let (fd, shouldClose) = try OutputStaging.openWritableDescriptor(path: job.outputPath, overwrite: job.overwriteExisting)
+            defer { if shouldClose { try? fd.close() } }
 
             var rgba = [UInt8]()
             var bgraBytes = [UInt8](repeating: 0, count: outDims.width * outDims.height * 4)
@@ -215,7 +419,7 @@ public enum TranscodePipeline {
             for i in 0..<totalFrames {
                 LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: i, into: &rgba)
                 let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
-                let proc = processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS)
+                let proc = processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS, frameIndex: i)
                 let rowBytes = outDims.width * 4
                 proc.withUnsafeVImageBuffer { srcBuf in
                     bgraBytes.withUnsafeMutableBytes { dstRaw in
@@ -232,18 +436,33 @@ public enum TranscodePipeline {
         }
 
         // Video lavfi -> Container (MP4/MOV)
-        let destination = URL(filePath: job.outputPath)
+        guard let destination = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: false) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
+        }
         let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
         let outDims = processor.outputDimensions(for: dims)
-        let avCodec = try resolveAVVideoCodecType(job.videoCodec ?? "h264")
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
+        let codecType = try MediaWriterConfig.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+            codecType: codecType,
+            width: outDims.width,
+            height: outDims.height,
+            bitrate: job.videoBitrate,
+            quality: job.videoQuality,
+            profile: job.videoProfile,
+            level: job.videoLevel,
+            preset: job.preset
+        )
+
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-                AVVideoCodecKey: avCodec,
-                AVVideoWidthKey: outDims.width,
-                AVVideoHeightKey: outDims.height,
-            ])
-            let attrs = makePixelBufferAttributes(width: outDims.width, height: outDims.height)
+            writer.shouldOptimizeForNetworkUse = job.optimizeForNetworkUse && !job.fragmentedMP4
+            if job.fragmentedMP4 {
+                writer.movieFragmentInterval = CMTime(seconds: 2.0, preferredTimescale: 600)
+            }
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
+
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            let attrs = MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attrs)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
@@ -254,8 +473,8 @@ public enum TranscodePipeline {
             for i in 0..<totalFrames {
                 LavfiGenerator.renderVideoFrameRGBA(source: src, frameIndex: i, into: &rgba)
                 let bgra = rgbaBytesToBGRAPixelBuffer(rgba, width: dims.width, height: dims.height)
-                let proc = processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS)
-                let mutablePB = try makeMutablePixelBuffer(width: outDims.width, height: outDims.height)
+                let proc = processor.processBuffer(bgra, timeSeconds: Double(i) / targetFPS, frameIndex: i)
+                let mutablePB = try MediaWriterConfig.buildMutablePixelBuffer(width: outDims.width, height: outDims.height)
                 mutablePB.withUnsafeBuffer { dstBuf in
                     processor.render(proc, into: dstBuf)
                 }
@@ -273,30 +492,40 @@ public enum TranscodePipeline {
     // MARK: - Container-to-Container Transcode
 
     private static func transcodeContainer(job: TranscodeJob) async throws {
-        let destination = URL(filePath: job.outputPath)
-        if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
-            switch job.overwriteExisting {
-            case false: return
-            case nil: throw FFmpegError.outputAlreadyExists(job.outputPath)
-            case true: break
-            }
+        guard let destination = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: false) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
         }
 
         let outExt = (job.outputFormat ?? destination.pathExtension).lowercased()
         let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
-        let asset = AVURLAsset(
-            url: RemuxPipeline.makeAssetURL(from: job.inputPath),
-            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-        )
-        let tracks = try await asset.load(.tracks)
-        let selectedTracks = try RemuxPipeline.selectTracks(
-            from: tracks,
+
+        var assetEntries: [(inputIndex: Int, spec: InputSpec, asset: AVURLAsset, tracks: [AVAssetTrack])] = []
+        var subtitleSidecars: [SubtitleCue] = []
+
+        for (idx, spec) in job.inputs.enumerated() {
+            let ext = (spec.format ?? URL(filePath: spec.path).pathExtension).lowercased()
+            if SubtitlePipeline.subtitleExtensions.contains(ext) {
+                if !job.disableSubtitles {
+                    subtitleSidecars.append(contentsOf: try SubtitleDocument.parse(url: RemuxPipeline.makeAssetURL(from: spec.path)))
+                }
+                continue
+            }
+            let asset = AVURLAsset(
+                url: RemuxPipeline.makeAssetURL(from: spec.path),
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+            )
+            let tracks = try await asset.load(.tracks)
+            assetEntries.append((idx, spec, asset, tracks))
+        }
+
+        let selectedTracks = try RemuxPipeline.selectMultiInputTracks(
+            inputs: assetEntries.map { ($0.inputIndex, $0.tracks) },
             maps: job.maps,
             disableVideo: job.disableVideo,
             disableAudio: job.disableAudio,
             disableSubtitles: job.disableSubtitles
         )
-        guard !selectedTracks.isEmpty else {
+        guard !selectedTracks.isEmpty || !subtitleSidecars.isEmpty else {
             throw FFmpegError.noMatchingStream(job.maps.first ?? "0")
         }
 
@@ -307,31 +536,37 @@ public enum TranscodePipeline {
         )
         let audioFilters = try AudioFilter.parseChain(job.audioFilterGraph)
 
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
-            let reader = try AVAssetReader(asset: asset)
-            let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
-            if job.optimizeForNetworkUse {
-                writer.shouldOptimizeForNetworkUse = true
-            }
-
-            if let range = try await RemuxPipeline.resolveTimeRange(
-                asset: asset,
-                start: job.startTimeSeconds,
-                duration: job.durationSeconds,
-                to: job.toTimeSeconds
-            ) {
-                reader.timeRange = range
-            }
-
-            if !job.metadata.isEmpty {
-                writer.metadata = job.metadata.map { key, value in
-                    let item = AVMutableMetadataItem()
-                    item.keySpace = .common
-                    item.key = key as NSString
-                    item.value = value as NSString
-                    return item
+        // Compute -shortest cutoff duration across finite selected media tracks if requested
+        var shortestDurationLimit: Double?
+        if job.shortest {
+            var finiteDurations: [Double] = []
+            for entry in assetEntries {
+                let loops = entry.spec.streamLoop ?? 0
+                if loops == -1 { continue }
+                let assetDur = try await entry.asset.load(.duration).seconds
+                if assetDur.isFinite && assetDur > 0 {
+                    let effStart = entry.spec.startTimeSeconds ?? job.startTimeSeconds ?? 0.0
+                    let trimmed = if let d = entry.spec.durationSeconds ?? job.durationSeconds {
+                        min(d, max(0.0, assetDur - effStart))
+                    } else if let to = job.toTimeSeconds {
+                        min(max(0.0, to - effStart), max(0.0, assetDur - effStart))
+                    } else {
+                        max(0.0, assetDur - effStart)
+                    }
+                    let total = trimmed * Double(max(1, loops + 1))
+                    if total > 0 { finiteDurations.append(total) }
                 }
             }
+            shortestDurationLimit = finiteDurations.min()
+        }
+
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
+            let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
+            writer.shouldOptimizeForNetworkUse = job.optimizeForNetworkUse && !job.fragmentedMP4
+            if job.fragmentedMP4 {
+                writer.movieFragmentInterval = CMTime(seconds: 2.0, preferredTimescale: 600)
+            }
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
 
             struct UncheckedBox<T>: @unchecked Sendable {
                 let value: T
@@ -339,28 +574,73 @@ public enum TranscodePipeline {
 
             enum TrackTaskConfig: Sendable {
                 case samplePassthrough(
+                    assetBox: UncheckedBox<AVURLAsset>,
+                    trackBox: UncheckedBox<AVAssetTrack>,
+                    readerBox: UncheckedBox<AVAssetReader>,
                     provider: UncheckedBox<AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>>,
-                    receiver: UncheckedBox<AVAssetWriterInput.SampleBufferReceiver>
+                    receiver: UncheckedBox<AVAssetWriterInput.SampleBufferReceiver>,
+                    timeRange: CMTimeRange?,
+                    streamLoop: Int,
+                    maxDurationSeconds: Double?
                 )
                 case videoTranscode(
+                    assetBox: UncheckedBox<AVURLAsset>,
+                    trackBox: UncheckedBox<AVAssetTrack>,
+                    readerBox: UncheckedBox<AVAssetReader>,
                     provider: UncheckedBox<AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>>,
                     receiver: UncheckedBox<AVAssetWriterInput.PixelBufferReceiver>,
                     processor: VideoFilterProcessor,
                     outputDims: VideoDimensions,
                     targetFPS: Double?,
-                    maxFrames: Int?
+                    maxFrames: Int?,
+                    useNV12FastPath: Bool,
+                    timeRange: CMTimeRange?,
+                    streamLoop: Int,
+                    maxDurationSeconds: Double?
                 )
                 case audioTranscode(
+                    assetBox: UncheckedBox<AVURLAsset>,
+                    trackBox: UncheckedBox<AVAssetTrack>,
+                    readerBox: UncheckedBox<AVAssetReader>,
                     provider: UncheckedBox<AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>>,
                     receiver: UncheckedBox<AVAssetWriterInput.SampleBufferReceiver>,
+                    decodeSettings: [String: any Sendable],
                     dsp: UncheckedBox<AudioDSPProcessor>,
-                    maxFrames: Int?
+                    sampleRate: Int,
+                    channels: Int,
+                    maxFrames: Int?,
+                    timeRange: CMTimeRange?,
+                    streamLoop: Int,
+                    maxDurationSeconds: Double?
                 )
+            }
+
+            // One AVAssetReader per input index so tracks in the same input share a synced reader
+            var readersByInput: [Int: (AVURLAsset, InputSpec, AVAssetReader, CMTimeRange?)] = [:]
+            for (inputIndex, _) in selectedTracks {
+                if readersByInput[inputIndex] == nil,
+                   let entry = assetEntries.first(where: { $0.inputIndex == inputIndex }) {
+                    let reader = try AVAssetReader(asset: entry.asset)
+                    let effStart = entry.spec.startTimeSeconds ?? job.startTimeSeconds
+                    let effDur = entry.spec.durationSeconds ?? job.durationSeconds ?? shortestDurationLimit
+                    let effTo = (effDur == nil) ? job.toTimeSeconds : nil
+                    let range = try await RemuxPipeline.resolveTimeRange(
+                        asset: entry.asset,
+                        start: effStart,
+                        duration: effDur,
+                        to: effTo
+                    )
+                    if let range {
+                        reader.timeRange = range
+                    }
+                    readersByInput[inputIndex] = (entry.asset, entry.spec, reader, range)
+                }
             }
 
             var configs: [TrackTaskConfig] = []
 
-            for track in selectedTracks {
+            for (inputIndex, track) in selectedTracks {
+                guard let (asset, spec, reader, timeRange) = readersByInput[inputIndex] else { continue }
                 let (descriptions, naturalSize, _, preferredTransform) = try await track.load(
                     .formatDescriptions,
                     .naturalSize,
@@ -368,25 +648,43 @@ public enum TranscodePipeline {
                     .preferredTransform
                 )
 
+                let loops = spec.streamLoop ?? 0
+
                 if track.mediaType == .video {
                     let codecPref = job.videoCodec ?? "h264"
+                    let needsBGRA = filterProcessor.needsBGRAPixelProcessing
                     let isPassthrough = codecPref == "copy"
-                        && filterProcessor.isIdentity
+                        && !needsBGRA
                         && job.outputFrameRate == nil
                         && job.videoBitrate == nil
+                        && job.videoQuality == nil
+                        && job.videoProfile == nil
+                        && job.videoLevel == nil
+                        && job.preset == nil
                         && job.maxVideoFrames == nil
+                        && loops == 0
 
                     if isPassthrough {
                         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                         let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: descriptions.first)
                         input.transform = preferredTransform
                         configs.append(.samplePassthrough(
+                            assetBox: UncheckedBox(value: asset),
+                            trackBox: UncheckedBox(value: track),
+                            readerBox: UncheckedBox(value: reader),
                             provider: UncheckedBox(value: reader.outputProvider(for: output)),
-                            receiver: UncheckedBox(value: writer.inputReceiver(for: input))
+                            receiver: UncheckedBox(value: writer.inputReceiver(for: input)),
+                            timeRange: timeRange,
+                            streamLoop: loops,
+                            maxDurationSeconds: shortestDurationLimit
                         ))
                     } else {
+                        let useNV12 = !needsBGRA
+                        let pixelFormat = useNV12
+                            ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                            : kCVPixelFormatType_32BGRA
                         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
                         ])
 
                         let inDims = try VideoDimensions(
@@ -394,35 +692,41 @@ public enum TranscodePipeline {
                             height: max(1, Int(naturalSize.height.rounded()))
                         )
                         let outDims = filterProcessor.outputDimensions(for: inDims)
-                        let avCodec = try resolveAVVideoCodecType(codecPref)
-
-                        var compressionProps: [String: any Sendable] = [:]
-                        if let bps = job.videoBitrate {
-                            compressionProps[AVVideoAverageBitRateKey] = bps
-                        }
-                        var videoSettings: [String: any Sendable] = [
-                            AVVideoCodecKey: avCodec,
-                            AVVideoWidthKey: outDims.width,
-                            AVVideoHeightKey: outDims.height,
-                        ]
-                        if !compressionProps.isEmpty {
-                            videoSettings[AVVideoCompressionPropertiesKey] = compressionProps
-                        }
+                        let codecType = try MediaWriterConfig.resolveAVVideoCodecType(codecPref)
+                        let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+                            codecType: codecType,
+                            width: outDims.width,
+                            height: outDims.height,
+                            bitrate: job.videoBitrate,
+                            quality: job.videoQuality,
+                            profile: job.videoProfile,
+                            level: job.videoLevel,
+                            preset: job.preset
+                        )
 
                         let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
                         input.transform = preferredTransform
 
-                        let pbAttrs = makePixelBufferAttributes(width: outDims.width, height: outDims.height)
+                        let pbAttrs: CVPixelBufferCreationAttributes? = useNV12
+                            ? nil
+                            : MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
                         let pbReceiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
                         let targetFPS = job.outputFrameRate ?? filterProcessor.targetFPS(defaultFPS: nil)
 
                         configs.append(.videoTranscode(
+                            assetBox: UncheckedBox(value: asset),
+                            trackBox: UncheckedBox(value: track),
+                            readerBox: UncheckedBox(value: reader),
                             provider: UncheckedBox(value: reader.outputProvider(for: output)),
                             receiver: UncheckedBox(value: pbReceiver),
                             processor: filterProcessor,
                             outputDims: outDims,
                             targetFPS: targetFPS,
-                            maxFrames: job.maxVideoFrames
+                            maxFrames: job.maxVideoFrames,
+                            useNV12FastPath: useNV12,
+                            timeRange: timeRange,
+                            streamLoop: loops,
+                            maxDurationSeconds: shortestDurationLimit
                         ))
                     }
                 } else if track.mediaType == .audio {
@@ -443,7 +747,10 @@ public enum TranscodePipeline {
                     let asbd = descriptions.first
                         .flatMap(CMAudioFormatDescriptionGetStreamBasicDescription)?
                         .pointee
-                    let outRate = filterSampleRate ?? Int(asbd?.mSampleRate ?? 48_000)
+                    var outRate = filterSampleRate ?? Int(asbd?.mSampleRate ?? 48_000)
+                    if codecPref.lowercased() == "opus" {
+                        outRate = AudioPipeline.snapOpusSampleRate(outRate)
+                    }
                     let outChannels = filterChannels ?? Int(asbd?.mChannelsPerFrame ?? 2)
                     let dsp = AudioDSPProcessor(filters: audioFilters, sampleRate: Double(outRate), channels: outChannels)
 
@@ -453,13 +760,20 @@ public enum TranscodePipeline {
                         && filterChannels == nil
                         && job.audioBitrate == nil
                         && job.maxAudioFrames == nil
+                        && loops == 0
 
                     if isPassthrough {
                         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: descriptions.first)
                         configs.append(.samplePassthrough(
+                            assetBox: UncheckedBox(value: asset),
+                            trackBox: UncheckedBox(value: track),
+                            readerBox: UncheckedBox(value: reader),
                             provider: UncheckedBox(value: reader.outputProvider(for: output)),
-                            receiver: UncheckedBox(value: writer.inputReceiver(for: input))
+                            receiver: UncheckedBox(value: writer.inputReceiver(for: input)),
+                            timeRange: timeRange,
+                            streamLoop: loops,
+                            maxDurationSeconds: shortestDurationLimit
                         ))
                     } else {
                         let decodeSettings: [String: any Sendable] = [
@@ -482,92 +796,253 @@ public enum TranscodePipeline {
                         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: encodeSettings)
 
                         configs.append(.audioTranscode(
+                            assetBox: UncheckedBox(value: asset),
+                            trackBox: UncheckedBox(value: track),
+                            readerBox: UncheckedBox(value: reader),
                             provider: UncheckedBox(value: reader.outputProvider(for: output)),
                             receiver: UncheckedBox(value: writer.inputReceiver(for: input)),
+                            decodeSettings: decodeSettings,
                             dsp: UncheckedBox(value: dsp),
-                            maxFrames: job.maxAudioFrames
+                            sampleRate: outRate,
+                            channels: outChannels,
+                            maxFrames: job.maxAudioFrames,
+                            timeRange: timeRange,
+                            streamLoop: loops,
+                            maxDurationSeconds: shortestDurationLimit
                         ))
                     }
+                } else if [.subtitle, .text, .closedCaption].contains(track.mediaType) {
+                    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                    let subHint = descriptions.first ?? SubtitlePipeline.makeTx3gFormatDescription()
+                    let subInput = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: subHint)
+                    configs.append(.samplePassthrough(
+                        assetBox: UncheckedBox(value: asset),
+                        trackBox: UncheckedBox(value: track),
+                        readerBox: UncheckedBox(value: reader),
+                        provider: UncheckedBox(value: reader.outputProvider(for: output)),
+                        receiver: UncheckedBox(value: writer.inputReceiver(for: subInput)),
+                        timeRange: timeRange,
+                        streamLoop: 0,
+                        maxDurationSeconds: shortestDurationLimit
+                    ))
                 }
             }
 
-            try reader.start()
+            // Optional sidecar subtitle track (.srt/.vtt/.ass input + video/audio container)
+            var sidecarSubReceiver: UncheckedBox<AVAssetWriterInput.SampleBufferReceiver>?
+            var sidecarTx3gDesc: CMFormatDescription?
+            if !subtitleSidecars.isEmpty && !job.disableSubtitles,
+               let tx3g = SubtitlePipeline.makeTx3gFormatDescription() {
+                let sInput = AVAssetWriterInput(mediaType: .text, outputSettings: nil, sourceFormatHint: tx3g)
+                if writer.canAdd(sInput) {
+                    sidecarTx3gDesc = tx3g
+                    sidecarSubReceiver = UncheckedBox(value: writer.inputReceiver(for: sInput))
+                }
+            }
+
+            for (_, _, reader, _) in readersByInput.values {
+                try reader.start()
+            }
             try writer.start()
-            let startTime = job.startTimeSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
-            writer.startSession(atSourceTime: startTime)
+            let sessionStart = job.startTimeSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
+            writer.startSession(atSourceTime: sessionStart)
 
             try await withThrowingDiscardingTaskGroup { group in
                 for config in configs {
                     group.addTask {
                         switch config {
-                        case let .samplePassthrough(providerBox, receiverBox):
+                        case let .samplePassthrough(_, _, _, providerBox, receiverBox, _, _, maxDur):
                             let provider = providerBox.value
                             let receiver = receiverBox.value
                             while let sample = try await provider.next() {
+                                if let maxDur, sample.presentationTimeStamp.seconds > maxDur { break }
                                 try await receiver.append(sample)
                             }
                             receiver.finish()
 
-                        case let .videoTranscode(providerBox, receiverBox, processor, outDims, targetFPS, maxFrames):
-                            let provider = providerBox.value
+                        case let .videoTranscode(assetBox, trackBox, _, initialProviderBox, receiverBox, processor, outDims, targetFPS, maxFrames, useNV12, timeRange, streamLoop, maxDur):
                             let receiver = receiverBox.value
                             var frameCount = 0
                             var nextAllowedTime: CMTime?
                             let frameDuration = targetFPS.map { CMTime(seconds: 1.0 / $0, preferredTimescale: 60_000) }
                             let ptsScale = processor.ptsFactor
+                            var loopPass = 0
+                            var timeOffset = 0.0
+                            var maxPassEnd = 0.0
+                            var currentProvider = initialProviderBox.value
 
-                            while let sample = try await provider.next() {
-                                if let maxFrames, frameCount >= maxFrames { break }
-                                let rawPTS = sample.presentationTimeStamp
-                                let pts = abs(ptsScale - 1.0) > 1e-4
-                                    ? CMTime(seconds: rawPTS.seconds * ptsScale, preferredTimescale: 60_000)
-                                    : rawPTS
-                                if let dt = frameDuration {
-                                    if let allowed = nextAllowedTime, pts < allowed {
+                            loopOuter: while true {
+                                while let sample = try await currentProvider.next() {
+                                    if let maxFrames, frameCount >= maxFrames { break loopOuter }
+                                    let rawPTS = sample.presentationTimeStamp
+                                    let rawSec = rawPTS.seconds.isFinite ? rawPTS.seconds : 0.0
+                                    let shiftedSec = rawSec * ptsScale + timeOffset
+                                    if let maxDur, shiftedSec > maxDur { break loopOuter }
+                                    maxPassEnd = max(maxPassEnd, shiftedSec + (sample.duration.seconds.isFinite ? sample.duration.seconds : (1.0 / 30.0)))
+
+                                    let pts = (abs(ptsScale - 1.0) > 1e-4 || timeOffset > 0)
+                                        ? CMTime(seconds: shiftedSec, preferredTimescale: 60_000)
+                                        : rawPTS
+                                    if let dt = frameDuration {
+                                        if let allowed = nextAllowedTime, pts < allowed {
+                                            continue
+                                        }
+                                        nextAllowedTime = pts + dt
+                                    }
+
+                                    guard let videoSample = CMReadySampleBuffer<CVReadOnlyPixelBuffer>(sample) else {
                                         continue
                                     }
-                                    nextAllowedTime = pts + dt
+                                    let readOnlyBuffer: CVReadOnlyPixelBuffer
+                                    if useNV12 || processor.isIdentity {
+                                        readOnlyBuffer = videoSample.content
+                                    } else {
+                                        let mutablePB = try allocateOutputPixelBuffer(
+                                            pool: receiver.pixelBufferPool,
+                                            width: outDims.width,
+                                            height: outDims.height
+                                        )
+                                        processor.apply(from: videoSample.content, to: mutablePB, timeSeconds: pts.seconds, frameIndex: frameCount)
+                                        readOnlyBuffer = CVReadOnlyPixelBuffer(mutablePB)
+                                    }
+
+                                    try await receiver.append(readOnlyBuffer, with: pts)
+                                    frameCount += 1
                                 }
 
-                                guard let videoSample = CMReadySampleBuffer<CVReadOnlyPixelBuffer>(sample) else {
-                                    continue
-                                }
-                                let readOnlyBuffer: CVReadOnlyPixelBuffer
-                                if processor.isIdentity {
-                                    readOnlyBuffer = videoSample.content
-                                } else {
-                                    let mutablePB = try allocateOutputPixelBuffer(
-                                        pool: receiver.pixelBufferPool,
-                                        width: outDims.width,
-                                        height: outDims.height
-                                    )
-                                    processor.apply(from: videoSample.content, to: mutablePB, timeSeconds: pts.seconds)
-                                    readOnlyBuffer = CVReadOnlyPixelBuffer(mutablePB)
-                                }
-
-                                try await receiver.append(readOnlyBuffer, with: pts)
-                                frameCount += 1
+                                let shouldLoop = (streamLoop == -1) || (loopPass < streamLoop)
+                                if !shouldLoop { break }
+                                if let maxDur, maxPassEnd >= maxDur { break }
+                                if let maxFrames, frameCount >= maxFrames { break }
+                                loopPass += 1
+                                timeOffset = maxPassEnd
+                                let nextReader = try AVAssetReader(asset: assetBox.value)
+                                if let timeRange { nextReader.timeRange = timeRange }
+                                let pxFmt = useNV12 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+                                let out = AVAssetReaderTrackOutput(track: trackBox.value, outputSettings: [
+                                    kCVPixelBufferPixelFormatTypeKey as String: pxFmt,
+                                ])
+                                currentProvider = nextReader.outputProvider(for: out)
+                                try nextReader.start()
                             }
                             receiver.finish()
 
-                        case let .audioTranscode(providerBox, receiverBox, dspBox, maxFrames):
-                            let provider = providerBox.value
+                        case let .audioTranscode(assetBox, trackBox, _, initialProviderBox, receiverBox, decodeSettings, dspBox, sampleRate, channels, maxFrames, timeRange, streamLoop, maxDur):
                             let receiver = receiverBox.value
                             let dsp = dspBox.value
-                            var count = 0
-                            while let sample = try await provider.next() {
-                                if let maxFrames, count >= maxFrames { break }
-                                if !dsp.isIdentity {
+                            var writtenFrames = 0
+                            var loopPass = 0
+                            var timeOffsetSec = 0.0
+                            var currentProvider = initialProviderBox.value
+
+                            var asbd = AudioStreamBasicDescription(
+                                mSampleRate: Double(sampleRate),
+                                mFormatID: kAudioFormatLinearPCM,
+                                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                                mBytesPerPacket: UInt32(4 * channels),
+                                mFramesPerPacket: 1,
+                                mBytesPerFrame: UInt32(4 * channels),
+                                mChannelsPerFrame: UInt32(channels),
+                                mBitsPerChannel: 32,
+                                mReserved: 0
+                            )
+                            var pcmDesc: CMAudioFormatDescription?
+                            CMAudioFormatDescriptionCreate(
+                                allocator: kCFAllocatorDefault,
+                                asbd: &asbd,
+                                layoutSize: 0,
+                                layout: nil,
+                                magicCookieSize: 0,
+                                magicCookie: nil,
+                                extensions: nil,
+                                formatDescriptionOut: &pcmDesc
+                            )
+
+                            loopAudioOuter: while true {
+                                while let sample = try await currentProvider.next() {
+                                    if let maxFrames, writtenFrames >= maxFrames { break loopAudioOuter }
+                                    if let maxDur, Double(writtenFrames) / Double(sampleRate) + timeOffsetSec >= maxDur {
+                                        break loopAudioOuter
+                                    }
+
+                                    var extracted: [Float] = []
                                     try sample.withUnsafeSampleBuffer { cmBuf in
-                                        try applyAudioDSPInPlace(cmBuf, dsp: dsp)
+                                        try AudioPipeline.withAudioBufferList(of: cmBuf) { abl in
+                                            guard let first = abl.first, let ptr = first.mData else { return }
+                                            let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+                                            extracted = Array(UnsafeBufferPointer(start: ptr.assumingMemoryBound(to: Float.self), count: count))
+                                        }
+                                    }
+                                    if !dsp.isIdentity {
+                                        dsp.process(&extracted)
+                                    }
+                                    var chunkFrames = extracted.count / max(1, channels)
+                                    if let maxFrames, writtenFrames + chunkFrames > maxFrames {
+                                        chunkFrames = max(0, maxFrames - writtenFrames)
+                                        extracted = Array(extracted.prefix(chunkFrames * channels))
+                                    }
+                                    if chunkFrames > 0, let pcmDesc,
+                                       let outSB = makeFloatPCMSampleBuffer(
+                                           samples: extracted,
+                                           frameCount: chunkFrames,
+                                           startFrame: writtenFrames,
+                                           sampleRate: sampleRate,
+                                           channels: channels,
+                                           formatDescription: pcmDesc
+                                       ) {
+                                        try await receiver.append(outSB)
+                                        writtenFrames += chunkFrames
                                     }
                                 }
-                                try await receiver.append(sample)
-                                count += 1
+                                let shouldLoop = (streamLoop == -1) || (loopPass < streamLoop)
+                                if !shouldLoop { break }
+                                loopPass += 1
+                                timeOffsetSec = Double(writtenFrames) / Double(sampleRate)
+                                let nextReader = try AVAssetReader(asset: assetBox.value)
+                                if let timeRange { nextReader.timeRange = timeRange }
+                                let out = AVAssetReaderTrackOutput(track: trackBox.value, outputSettings: decodeSettings)
+                                currentProvider = nextReader.outputProvider(for: out)
+                                try nextReader.start()
                             }
-                            dsp.flushSilenceDetectIfNeeded()
+
+                            var tail = dsp.flush()
+                            if let maxFrames, writtenFrames < maxFrames {
+                                let allowed = min(tail.count / max(1, channels), maxFrames - writtenFrames)
+                                tail = Array(tail.prefix(allowed * channels))
+                            } else if maxFrames != nil {
+                                tail = []
+                            }
+                            let tailFrames = tail.count / max(1, channels)
+                            if tailFrames > 0, let pcmDesc,
+                               let tailSB = makeFloatPCMSampleBuffer(
+                                   samples: tail,
+                                   frameCount: tailFrames,
+                                   startFrame: writtenFrames,
+                                   sampleRate: sampleRate,
+                                   channels: channels,
+                                   formatDescription: pcmDesc
+                               ) {
+                                try await receiver.append(tailSB)
+                            }
                             receiver.finish()
                         }
+                    }
+                }
+                if let subBox = sidecarSubReceiver, let tx3gDesc = sidecarTx3gDesc {
+                    let cuesToWrite = subtitleSidecars
+                    group.addTask {
+                        let receiver = subBox.value
+                        for cue in cuesToWrite {
+                            if let sb = SubtitlePipeline.makeTx3gSampleBuffer(
+                                text: cue.text,
+                                startSeconds: cue.startSeconds,
+                                endSeconds: cue.endSeconds,
+                                formatDescription: tx3gDesc
+                            ) {
+                                try await receiver.append(sb)
+                            }
+                        }
+                        receiver.finish()
                     }
                 }
             }
@@ -576,8 +1051,12 @@ public enum TranscodePipeline {
             if writer.status == .failed {
                 throw writer.error ?? FFmpegError.mediaFailure("AVAssetWriter failed to finalize output.")
             }
-            if reader.status == .failed {
-                throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during transcode.")
+            for (_, _, reader, _) in readersByInput.values {
+                if job.maxVideoFrames == nil && job.maxAudioFrames == nil && !job.shortest {
+                    try AssetReaderGuard.verifyCompleted(reader, context: "container transcode")
+                } else if reader.status == .failed {
+                    throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during transcode.")
+                }
             }
         }
     }
@@ -628,25 +1107,8 @@ public enum TranscodePipeline {
         let provider = reader.outputProvider(for: output)
         try reader.start()
 
-        let outputFD: FileDescriptor
-        if job.outputPath == "-" || job.outputPath == "pipe:1" {
-            outputFD = .standardOutput
-        } else {
-            let options: FileDescriptor.OpenOptions = (job.overwriteExisting == true)
-                ? [.create, .truncate]
-                : [.create, .exclusiveCreate]
-            outputFD = try FileDescriptor.open(
-                FilePath(job.outputPath),
-                .writeOnly,
-                options: options,
-                permissions: [.ownerReadWrite, .groupRead, .otherRead]
-            )
-        }
-        defer {
-            if job.outputPath != "-" && job.outputPath != "pipe:1" {
-                try? outputFD.close()
-            }
-        }
+        let (outputFD, shouldClose) = try OutputStaging.openWritableDescriptor(path: job.outputPath, overwrite: job.overwriteExisting)
+        defer { if shouldClose { try? outputFD.close() } }
 
         var bgraBytes = [UInt8](repeating: 0, count: outDims.width * outDims.height * 4)
         var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: outDims.width, height: outDims.height))
@@ -670,7 +1132,7 @@ public enum TranscodePipeline {
                         }
                     }
                 } else {
-                    let processed = processor.processBGRA(imageBuffer, timeSeconds: t.isFinite ? t : 0.0)
+                    let processed = processor.processBGRA(imageBuffer, timeSeconds: t.isFinite ? t : 0.0, frameIndex: count)
                     let rowBytes = outDims.width * 4
                     processed.withUnsafeVImageBuffer { srcBuf in
                         bgraBytes.withUnsafeMutableBytes { dstRaw in
@@ -694,6 +1156,11 @@ public enum TranscodePipeline {
                 count += 1
             }
         }
+        if job.maxVideoFrames == nil {
+            try AssetReaderGuard.verifyCompleted(reader, context: "rawvideo decode")
+        } else if reader.status == .failed {
+            throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during rawvideo decode.")
+        }
     }
 
     // MARK: - Rawvideo -> Container
@@ -703,13 +1170,8 @@ public enum TranscodePipeline {
             throw FFmpegError.missingDimensions
         }
         let inFormat = job.inputPixelFormat ?? .rgba
-        let destination = URL(filePath: job.outputPath)
-        if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
-            switch job.overwriteExisting {
-            case false: return
-            case nil: throw FFmpegError.outputAlreadyExists(job.outputPath)
-            case true: break
-            }
+        guard let destination = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: false) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
         }
 
         let outExt = (job.outputFormat ?? destination.pathExtension).lowercased()
@@ -717,8 +1179,18 @@ public enum TranscodePipeline {
         let filters = try VideoFilter.parseChain(job.videoFilterGraph)
         let processor = VideoFilterProcessor(filters: filters, explicitOutputSize: job.outputDimensions)
         let outDims = processor.outputDimensions(for: inDims)
-        let fps = job.outputFrameRate ?? job.inputFrameRate ?? 30.0
-        let avCodec = try resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let fps = job.outputFrameRate ?? processor.targetFPS(defaultFPS: job.inputFrameRate) ?? job.inputFrameRate ?? 30.0
+        let codecType = try MediaWriterConfig.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+            codecType: codecType,
+            width: outDims.width,
+            height: outDims.height,
+            bitrate: job.videoBitrate,
+            quality: job.videoQuality,
+            profile: job.videoProfile,
+            level: job.videoLevel,
+            preset: job.preset
+        )
 
         let inputFD: FileDescriptor = (job.inputPath == "-" || job.inputPath == "pipe:0")
             ? .standardInput
@@ -729,26 +1201,16 @@ public enum TranscodePipeline {
             }
         }
 
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
-            if job.optimizeForNetworkUse {
-                writer.shouldOptimizeForNetworkUse = true
+            writer.shouldOptimizeForNetworkUse = job.optimizeForNetworkUse && !job.fragmentedMP4
+            if job.fragmentedMP4 {
+                writer.movieFragmentInterval = CMTime(seconds: 2.0, preferredTimescale: 600)
             }
-            var compressionProps: [String: any Sendable] = [:]
-            if let bps = job.videoBitrate {
-                compressionProps[AVVideoAverageBitRateKey] = bps
-            }
-            var videoSettings: [String: any Sendable] = [
-                AVVideoCodecKey: avCodec,
-                AVVideoWidthKey: outDims.width,
-                AVVideoHeightKey: outDims.height,
-            ]
-            if !compressionProps.isEmpty {
-                videoSettings[AVVideoCompressionPropertiesKey] = compressionProps
-            }
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
 
-            let pbAttrs = makePixelBufferAttributes(width: outDims.width, height: outDims.height)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            let pbAttrs = MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
@@ -775,7 +1237,7 @@ public enum TranscodePipeline {
                     dstDims: inDims
                 )
 
-                var mutableInput = try makeMutablePixelBuffer(width: inDims.width, height: inDims.height)
+                var mutableInput = try MediaWriterConfig.buildMutablePixelBuffer(width: inDims.width, height: inDims.height)
                 mutableInput.accessUnsafeMutableRawPlaneBytes { planes in
                     guard let plane = planes.first, let dstBase = plane.bytes.baseAddress else { return }
                     let bpr = plane.properties.bytesPerRow
@@ -799,7 +1261,7 @@ public enum TranscodePipeline {
                         width: outDims.width,
                         height: outDims.height
                     )
-                    processor.apply(from: inputReadOnly, to: mutablePB, timeSeconds: pts.seconds)
+                    processor.apply(from: inputReadOnly, to: mutablePB, timeSeconds: pts.seconds, frameIndex: frameIndex)
                     readOnlyPB = CVReadOnlyPixelBuffer(mutablePB)
                 }
 
@@ -864,12 +1326,17 @@ public enum TranscodePipeline {
                 let t = sample.presentationTimeStamp.seconds
                 sample.withUnsafeSampleBuffer { cmBuf in
                     guard let pb = CMSampleBufferGetImageBuffer(cmBuf) else { return }
-                    gifFrames.append(processor.processBGRA(pb, timeSeconds: t.isFinite ? t : 0.0))
+                    gifFrames.append(processor.processBGRA(pb, timeSeconds: t.isFinite ? t : 0.0, frameIndex: gifFrames.count))
                 }
+            }
+            if maxFrames == Int.max {
+                try AssetReaderGuard.verifyCompleted(reader, context: "GIF export")
+            } else if reader.status == .failed {
+                throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during GIF export.")
             }
             let fps = job.outputFrameRate ?? (nominalFPS > 0 ? Double(nominalFPS) : 15.0)
             let data = try ImageFormatPipeline.encodeAnimatedGIF(framesBGRA: gifFrames, fps: fps)
-            try data.write(to: URL(filePath: job.outputPath), options: .atomic)
+            try await writeDataStaged(data, to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
 
@@ -879,7 +1346,7 @@ public enum TranscodePipeline {
             let t = sample.presentationTimeStamp.seconds
             let renderedData: Data? = try sample.withUnsafeSampleBuffer { cmBuf in
                 guard let pb = CMSampleBufferGetImageBuffer(cmBuf) else { return nil }
-                let bgra = processor.processBGRA(pb, timeSeconds: t.isFinite ? t : 0.0)
+                let bgra = processor.processBGRA(pb, timeSeconds: t.isFinite ? t : 0.0, frameIndex: frameIndex - 1)
                 let ext = isSequence
                     ? URL(filePath: job.outputPath).pathExtension.lowercased()
                     : formatExtension
@@ -887,15 +1354,14 @@ public enum TranscodePipeline {
             }
 
             guard let data = renderedData else { continue }
-            let targetPath = isSequence ? formatPatternPath(job.outputPath, index: frameIndex) : job.outputPath
-            let targetURL = URL(filePath: targetPath)
-            if FileManager.default.fileExists(atPath: targetPath) && job.overwriteExisting == nil {
-                throw FFmpegError.outputAlreadyExists(targetPath)
-            }
-            if job.overwriteExisting != false || !FileManager.default.fileExists(atPath: targetPath) {
-                try data.write(to: targetURL, options: .atomic)
-            }
+            let targetPath = isSequence ? formatSequencePath(pattern: job.outputPath, index: frameIndex) : job.outputPath
+            try await writeDataStaged(data, to: targetPath, overwrite: job.overwriteExisting)
             frameIndex += 1
+        }
+        if maxFrames == Int.max {
+            try AssetReaderGuard.verifyCompleted(reader, context: "image export")
+        } else if reader.status == .failed {
+            throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during image export.")
         }
     }
 
@@ -934,7 +1400,7 @@ public enum TranscodePipeline {
                     if !dsp.isIdentity { dsp.process(&samples) }
                     cursor += count
                 }
-                dsp.flushSilenceDetectIfNeeded()
+                _ = dsp.flush()
             }
             return
         }
@@ -982,32 +1448,10 @@ public enum TranscodePipeline {
                 }
             }
         }
+        try AssetReaderGuard.verifyCompleted(reader, context: "null sink")
     }
 
     // MARK: - Pixel & Audio Buffer Helpers
-
-    public static func makePixelBufferAttributes(width: Int, height: Int) -> CVPixelBufferCreationAttributes {
-        var attrs = CVPixelBufferCreationAttributes(
-            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-            size: CVImageSize(width: width, height: height),
-            compatibility: []
-        )
-        attrs.backing = .memory
-        return attrs
-    }
-
-    public static func makeMutablePixelBuffer(width: Int, height: Int) throws -> CVMutablePixelBuffer {
-        var ioAttrs = CVPixelBufferCreationAttributes(
-            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-            size: CVImageSize(width: width, height: height),
-            compatibility: [.metalTexture]
-        )
-        ioAttrs.backing = .ioSurface
-        if let buffer = try? CVMutablePixelBuffer(ioAttrs) {
-            return buffer
-        }
-        return try CVMutablePixelBuffer(makePixelBufferAttributes(width: width, height: height))
-    }
 
     private static func allocateOutputPixelBuffer(
         pool: CVMutablePixelBuffer.Pool?,
@@ -1017,7 +1461,7 @@ public enum TranscodePipeline {
         if let pool, let pooled = try? pool.makeMutablePixelBuffer() {
             return pooled
         }
-        return try makeMutablePixelBuffer(width: width, height: height)
+        return try MediaWriterConfig.buildMutablePixelBuffer(width: width, height: height)
     }
 
     private static func rgbaBytesToBGRAPixelBuffer(
@@ -1051,19 +1495,21 @@ public enum TranscodePipeline {
     ) async throws {
         let fileType = try RemuxPipeline.resolveFileType(extensionName: formatExtension)
         let codecName = job.audioCodec ?? defaultAudioCodec(for: fileType)
+        let encodeRate = (codecName.lowercased() == "opus") ? AudioPipeline.snapOpusSampleRate(sampleRate) : sampleRate
         let encodeSettings = try AudioPipeline.audioOutputSettings(
-            codecName: codecName, sampleRate: sampleRate, channels: channels, bitrate: job.audioBitrate
+            codecName: codecName, sampleRate: encodeRate, channels: channels, bitrate: job.audioBitrate
         )
 
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: encodeSettings)
             let receiver = writer.inputReceiver(for: input)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
 
             var asbd = AudioStreamBasicDescription(
-                mSampleRate: Double(sampleRate),
+                mSampleRate: Double(encodeRate),
                 mFormatID: kAudioFormatLinearPCM,
                 mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
                 mBytesPerPacket: UInt32(4 * channels),
@@ -1085,13 +1531,15 @@ public enum TranscodePipeline {
                 while writtenFrames < totalFrames {
                     let count = min(4096, totalFrames - writtenFrames)
                     let chunk = chunkProvider(count)
+                    let actualFrames = chunk.count / max(1, channels)
+                    guard actualFrames > 0 else { break }
                     if let sampleBuf = makeFloatPCMSampleBuffer(
-                        samples: chunk, frameCount: count, startFrame: writtenFrames,
-                        sampleRate: sampleRate, channels: channels, formatDescription: desc
+                        samples: chunk, frameCount: actualFrames, startFrame: writtenFrames,
+                        sampleRate: encodeRate, channels: channels, formatDescription: desc
                     ) {
                         try await receiver.append(sampleBuf)
                     }
-                    writtenFrames += count
+                    writtenFrames += actualFrames
                 }
             }
             receiver.finish()
@@ -1102,7 +1550,7 @@ public enum TranscodePipeline {
         }
     }
 
-    private static func makeFloatPCMSampleBuffer(
+    public static func makeFloatPCMSampleBuffer(
         samples: [Float],
         frameCount: Int,
         startFrame: Int,
@@ -1111,7 +1559,7 @@ public enum TranscodePipeline {
         formatDescription: CMAudioFormatDescription
     ) -> CMReadySampleBuffer<CMSampleBuffer.DynamicContent>? {
         let byteCount = samples.count * MemoryLayout<Float>.size
-        guard byteCount > 0 else { return nil }
+        guard byteCount > 0, frameCount > 0 else { return nil }
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
@@ -1147,42 +1595,14 @@ public enum TranscodePipeline {
         }
     }
 
-    public static func resolveAVVideoCodecType(_ name: String) throws -> AVVideoCodecType {
-        switch name.lowercased() {
-        case "h264", "libx264", "h264_videotoolbox": .h264
-        case "hevc", "h265", "libx265", "hevc_videotoolbox": .hevc
-        case "prores", "prores_ks", "prores_videotoolbox": .proRes422
-        case "prores4444": .proRes4444
-        case "mjpeg", "jpeg": .jpeg
-        default: throw FFmpegError.unsupportedCodec(name)
+    private static func writeDataStaged(_ data: Data, to path: String, overwrite: Bool?) async throws {
+        guard let dest = try OutputStaging.prepareDestination(path: path, overwrite: overwrite, allowPipe: true) else {
+            FileHandle.standardOutput.write(data)
+            return
         }
-    }
-
-    private static func applyAudioDSPInPlace(_ sampleBuffer: CMSampleBuffer, dsp: AudioDSPProcessor) throws {
-        try AudioPipeline.withAudioBufferList(of: sampleBuffer) { abl in
-            for buf in abl {
-                guard let ptr = buf.mData else { continue }
-                let count = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
-                let floats = ptr.assumingMemoryBound(to: Float.self)
-                var arr = Array(UnsafeBufferPointer(start: floats, count: count))
-                dsp.process(&arr)
-                let copyCount = min(count, arr.count)
-                arr.withUnsafeBufferPointer { src in
-                    guard let sBase = src.baseAddress else { return }
-                    memcpy(ptr, sBase, copyCount * MemoryLayout<Float>.size)
-                }
-            }
+        try await OutputStaging.stageAndPublish(to: dest, overwrite: overwrite) { staged in
+            try data.write(to: staged, options: .atomic)
         }
-    }
-
-    private static func formatPatternPath(_ pattern: String, index: Int) -> String {
-        if let range = pattern.range(of: #"%0?\d*d"#, options: .regularExpression) {
-            let token = String(pattern[range])
-            let width = Int(token.dropFirst().dropLast()) ?? 0
-            let formatted = width > 0 ? String(format: "%0\(width)d", index) : String(index)
-            return pattern.replacingCharacters(in: range, with: formatted)
-        }
-        return pattern
     }
 
     private static func readExactly(from fd: FileDescriptor, into buffer: inout [UInt8]) throws(FFmpegError) -> Int {
@@ -1202,5 +1622,22 @@ public enum TranscodePipeline {
             total += chunk
         }
         return total
+    }
+}
+
+private extension VideoFilter {
+    var needsPixelProcessing: Bool {
+        switch self {
+        case .null, .fps, .setpts:
+            return false
+        default:
+            return true
+        }
+    }
+}
+
+private extension VideoFilterProcessor {
+    var needsBGRAPixelProcessing: Bool {
+        explicitOutputSize != nil || filters.contains(where: \.needsPixelProcessing)
     }
 }

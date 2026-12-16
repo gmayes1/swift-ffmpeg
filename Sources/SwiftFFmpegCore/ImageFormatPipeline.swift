@@ -179,7 +179,7 @@ public enum ImageFormatPipeline {
                 cgImage: cgImage,
                 cgImageFormat: &cgFormat
             )
-            frames.append(pb)
+            frames.append(VideoFilterProcessor.unpremultiply(pb))
         }
         return frames
     }
@@ -224,16 +224,25 @@ public enum ImageFormatPipeline {
         return out as Data
     }
 
-    public static func resolveSequenceInputs(pattern: String) -> [URL] {
-        guard pattern.contains("%") else {
-            return [URL(filePath: pattern)]
+    public static func resolveSequenceInputs(pattern: String, startNumber: Int? = nil) -> [URL] {
+        let resolvedPattern = pattern.hasPrefix("file://")
+            ? RemuxPipeline.makeAssetURL(from: pattern).path(percentEncoded: false)
+            : pattern
+        guard resolvedPattern.contains("%") else {
+            return [RemuxPipeline.makeAssetURL(from: resolvedPattern)]
         }
+
+        let start = startNumber ?? 0
         var urls: [URL] = []
-        for idx in 0...9999 {
-            let candidate = formatIndex(pattern: pattern, index: idx)
+        var foundFirst = false
+        for idx in start..<(start + 1_000_000) {
+            let candidate = formatSequencePath(pattern: resolvedPattern, index: idx)
             if FileManager.default.fileExists(atPath: candidate) {
-                urls.append(URL(filePath: candidate))
-            } else if idx > 1 {
+                urls.append(RemuxPipeline.makeAssetURL(from: candidate))
+                foundFirst = true
+            } else if foundFirst {
+                break
+            } else if startNumber != nil || idx >= 10 {
                 break
             }
         }
@@ -241,13 +250,18 @@ public enum ImageFormatPipeline {
     }
 
     public static func runImageInputPipeline(job: TranscodeJob) async throws {
-        let inputURLs = resolveSequenceInputs(pattern: job.inputPath)
+        let startNum = job.inputs.first?.startNumber
+        let inputURLs = resolveSequenceInputs(pattern: job.inputPath, startNumber: startNum)
         guard !inputURLs.isEmpty else {
             throw FFmpegError.inputNotFound(job.inputPath)
         }
         var allFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
         for url in inputURLs {
             allFrames.append(contentsOf: try decodeImageFramesBGRA(url: url))
+            if let maxF = job.maxVideoFrames, allFrames.count >= maxF {
+                allFrames = Array(allFrames.prefix(maxF))
+                break
+            }
         }
         guard !allFrames.isEmpty else {
             throw FFmpegError.mediaFailure("No image frames decoded.")
@@ -255,35 +269,45 @@ public enum ImageFormatPipeline {
 
         let filters = try VideoFilter.parseChain(job.videoFilterGraph)
         let processor = VideoFilterProcessor(filters: filters, explicitOutputSize: job.outputDimensions)
-        let fps = job.outputFrameRate ?? job.inputFrameRate ?? 25.0
+        let fps = processor.targetFPS(defaultFPS: job.outputFrameRate ?? job.inputFrameRate) ?? 25.0
         let outExt = (job.outputFormat ?? URL(filePath: job.outputPath).pathExtension).lowercased()
 
-        // Image / GIF / Rawvideo output
+        // Image / GIF / sequence output
         if imageExtensions.contains(outExt) {
-            if outExt == "gif" && allFrames.count > 1 && !job.outputPath.contains("%") {
-                let processed = allFrames.enumerated().map { idx, f in
-                    processor.processBuffer(f, timeSeconds: Double(idx) / fps)
+            let limit = min(allFrames.count, job.maxVideoFrames ?? allFrames.count)
+            if outExt == "gif" && limit > 1 && !job.outputPath.contains("%") {
+                let processed = (0..<limit).map { idx in
+                    processor.processBuffer(allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
                 }
                 let data = try encodeAnimatedGIF(framesBGRA: processed, fps: fps)
-                try writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
+                try await writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
                 return
             }
-            let processed = processor.processBuffer(allFrames[0], timeSeconds: 0)
+            if job.outputPath.contains("%") {
+                for idx in 0..<limit {
+                    let processed = processor.processBuffer(allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
+                    let data = try processor.encodeImage(from: processed, formatExtension: outExt)
+                    let framePath = formatSequencePath(pattern: job.outputPath, index: idx + 1)
+                    try await writeOutputData(data, to: framePath, overwrite: job.overwriteExisting)
+                }
+                return
+            }
+            let processed = processor.processBuffer(allFrames[0], timeSeconds: 0, frameIndex: 0)
             let data = try processor.encodeImage(from: processed, formatExtension: outExt)
-            try writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
+            try await writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
 
         if outExt == "rawvideo" {
             let outFormat = job.outputPixelFormat ?? .rgba
-            let firstProcessed = processor.processBuffer(allFrames[0], timeSeconds: 0)
+            let firstProcessed = processor.processBuffer(allFrames[0], timeSeconds: 0, frameIndex: 0)
             let dims = try VideoDimensions(width: firstProcessed.width, height: firstProcessed.height)
             var bgraBytes = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
             var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: dims.width, height: dims.height))
             var combined = Data()
             for (idx, frame) in allFrames.enumerated() {
                 if let maxF = job.maxVideoFrames, idx >= maxF { break }
-                let proc = processor.processBuffer(frame, timeSeconds: Double(idx) / fps)
+                let proc = processor.processBuffer(frame, timeSeconds: Double(idx) / fps, frameIndex: idx)
                 let rowBytes = dims.width * 4
                 proc.withUnsafeVImageBuffer { srcBuf in
                     bgraBytes.withUnsafeMutableBytes { dstRaw in
@@ -296,28 +320,46 @@ public enum ImageFormatPipeline {
                 try RawPixelPipeline.convertFrame(src: bgraBytes.span, srcFormat: .bgra, srcDims: dims, dst: &outBytes, dstFormat: outFormat, dstDims: dims)
                 combined.append(contentsOf: outBytes)
             }
-            try writeOutputData(combined, to: job.outputPath, overwrite: job.overwriteExisting)
+            try await writeOutputData(combined, to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
 
         // Image / sequence -> MP4 / MOV container
-        let destination = URL(filePath: job.outputPath)
+        guard let destination = try OutputStaging.prepareDestination(
+            path: job.outputPath,
+            overwrite: job.overwriteExisting,
+            allowPipe: false
+        ) else {
+            throw FFmpegError.outputCancelledExisting(job.outputPath)
+        }
         let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
-        let firstProcessed = processor.processBuffer(allFrames[0], timeSeconds: 0)
+        let firstProcessed = processor.processBuffer(allFrames[0], timeSeconds: 0, frameIndex: 0)
         let outDims = try VideoDimensions(width: firstProcessed.width, height: firstProcessed.height)
-        let avCodec = try TranscodePipeline.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let codecType = try MediaWriterConfig.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+        let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+            codecType: codecType,
+            width: outDims.width,
+            height: outDims.height,
+            bitrate: job.videoBitrate,
+            quality: job.videoQuality,
+            profile: job.videoProfile,
+            level: job.videoLevel,
+            preset: job.preset
+        )
         let repeatFrames = (allFrames.count == 1 && job.durationSeconds != nil)
             ? max(1, Int(((job.durationSeconds ?? 1.0) * fps).rounded()))
             : allFrames.count
 
-        try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-                AVVideoCodecKey: avCodec,
-                AVVideoWidthKey: outDims.width,
-                AVVideoHeightKey: outDims.height,
-            ])
-            let pbAttrs = TranscodePipeline.makePixelBufferAttributes(width: outDims.width, height: outDims.height)
+            writer.shouldOptimizeForNetworkUse = !job.fragmentedMP4
+            if job.fragmentedMP4 {
+                writer.movieFragmentInterval = CMTime(seconds: 2.0, preferredTimescale: 600)
+            }
+            MediaWriterConfig.applyMetadata(job.metadata, to: writer)
+
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+            let pbAttrs = MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
@@ -327,8 +369,8 @@ public enum ImageFormatPipeline {
             for idx in 0..<repeatFrames {
                 if let maxF = job.maxVideoFrames, idx >= maxF { break }
                 let src = allFrames[min(idx, allFrames.count - 1)]
-                let proc = processor.processBuffer(src, timeSeconds: Double(idx) / fps)
-                let mutablePB = try TranscodePipeline.makeMutablePixelBuffer(width: outDims.width, height: outDims.height)
+                let proc = processor.processBuffer(src, timeSeconds: Double(idx) / fps, frameIndex: idx)
+                let mutablePB = try MediaWriterConfig.buildMutablePixelBuffer(width: outDims.width, height: outDims.height)
                 mutablePB.withUnsafeBuffer { dstBuf in
                     processor.render(proc, into: dstBuf)
                 }
@@ -343,28 +385,13 @@ public enum ImageFormatPipeline {
         }
     }
 
-    private static func writeOutputData(_ data: Data, to path: String, overwrite: Bool?) throws {
-        if path == "-" || path == "pipe:1" {
+    private static func writeOutputData(_ data: Data, to path: String, overwrite: Bool?) async throws {
+        guard let dest = try OutputStaging.prepareDestination(path: path, overwrite: overwrite, allowPipe: true) else {
             FileHandle.standardOutput.write(data)
             return
         }
-        if FileManager.default.fileExists(atPath: path) {
-            switch overwrite {
-            case false: return
-            case nil: throw FFmpegError.outputAlreadyExists(path)
-            case true: break
-            }
+        try await OutputStaging.stageAndPublish(to: dest, overwrite: overwrite) { staged in
+            try data.write(to: staged, options: .atomic)
         }
-        try data.write(to: URL(filePath: path), options: .atomic)
-    }
-
-    private static func formatIndex(pattern: String, index: Int) -> String {
-        if let range = pattern.range(of: #"%0?\d*d"#, options: .regularExpression) {
-            let token = String(pattern[range])
-            let width = Int(token.dropFirst().dropLast()) ?? 0
-            let formatted = width > 0 ? String(format: "%0\(width)d", index) : String(index)
-            return pattern.replacingCharacters(in: range, with: formatted)
-        }
-        return pattern
     }
 }
