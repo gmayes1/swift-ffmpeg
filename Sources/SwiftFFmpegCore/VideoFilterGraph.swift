@@ -1,5 +1,6 @@
 import Accelerate
 import CoreGraphics
+import CoreText
 import CoreVideo
 import Foundation
 import ImageIO
@@ -36,6 +37,9 @@ public enum VideoFilter: Sendable {
     case curves(preset: String)
     case lutrgb(rExpr: FilterExpr?, gExpr: FilterExpr?, bExpr: FilterExpr?)
     case edgedetect
+    case drawtext(
+        text: String, xExpr: FilterExpr, yExpr: FilterExpr, fontSize: Double, fontName: String,
+        rgba: (UInt8, UInt8, UInt8, UInt8))
     case format(RawPixelFormat)
     case fps(Double)
 
@@ -315,6 +319,24 @@ public enum VideoFilter: Sendable {
 
             case "edgedetect":
                 result.append(.edgedetect)
+
+            case "drawtext":
+                let text = kv["text"] ?? positional.first ?? ""
+                let xRaw = kv["x"] ?? "10"
+                let yRaw = kv["y"] ?? "10"
+                let fontSize = (kv["fontsize"] ?? kv["size"]).flatMap(Double.init) ?? 24.0
+                let fontName = kv["font"] ?? "Helvetica"
+                let colorRaw = kv["fontcolor"] ?? kv["color"] ?? "white"
+                result.append(
+                    .drawtext(
+                        text: text,
+                        xExpr: try FilterExpr.parse(xRaw),
+                        yExpr: try FilterExpr.parse(yRaw),
+                        fontSize: max(6.0, min(256.0, fontSize)),
+                        fontName: fontName,
+                        rgba: parseColorRGBA(colorRaw)
+                    )
+                )
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -1120,6 +1142,56 @@ public struct VideoFilterProcessor: Sendable {
                 }
             }
             return dest
+
+        case .drawtext(let text, let xExpr, let yExpr, let fontSize, let fontName, let rgba):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.copy(to: dest)
+            guard !text.isEmpty else { return dest }
+
+            let font = CTFontCreateWithName(fontName as CFString, CGFloat(fontSize), nil)
+            let cgColor = CGColor(
+                srgbRed: CGFloat(rgba.0) / 255.0,
+                green: CGFloat(rgba.1) / 255.0,
+                blue: CGFloat(rgba.2) / 255.0,
+                alpha: CGFloat(rgba.3) / 255.0
+            )
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): cgColor,
+            ]
+            let attrString = NSAttributedString(string: text, attributes: attrs)
+            let line = CTLineCreateWithAttributedString(attrString)
+            let bounds = CTLineGetBoundsWithOptions(line, [])
+
+            var txtCtx = baseCtx
+            txtCtx.variables["text_w"] = Double(bounds.width)
+            txtCtx.variables["tw"] = Double(bounds.width)
+            txtCtx.variables["text_h"] = Double(bounds.height)
+            txtCtx.variables["th"] = Double(bounds.height)
+            let xPos = xExpr.evaluate(in: txtCtx)
+            let yPos = yExpr.evaluate(in: txtCtx)
+
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let premul = Self.premultiply(dest)
+            premul.withUnsafeVImageBuffer { buf in
+                guard let base = buf.data,
+                    let ctx = CGContext(
+                        data: base,
+                        width: inW,
+                        height: inH,
+                        bitsPerComponent: 8,
+                        bytesPerRow: buf.rowBytes,
+                        space: colorSpace,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                            | CGBitmapInfo.byteOrder32Little.rawValue
+                    )
+                else { return }
+                // CoreGraphics origin is bottom-left; convert FFmpeg top-left y to CG baseline
+                let cgY = Double(inH) - yPos - Double(bounds.height)
+                ctx.textPosition = CGPoint(x: xPos, y: cgY)
+                CTLineDraw(line, ctx)
+            }
+            return Self.unpremultiply(premul)
         }
     }
 

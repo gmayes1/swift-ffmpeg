@@ -154,4 +154,51 @@ struct V05ExpansionTests {
                 "https://cdn.example.com/hls/seg1.ts",
             ])
     }
+
+    @Test("CoreText drawtext renders visible text pixels and FilterComplex amerge/channelsplit execute")
+    func drawtextAndAudioChannelComplex() async throws {
+        let chain = try VideoFilter.parseChain("drawtext=text='Hi':x=4:y=4:fontsize=18:fontcolor=white")
+        let proc = VideoFilterProcessor(filters: chain)
+        let blackBG = vImage.PixelBuffer<vImage.Interleaved8x4>(width: 64, height: 32)
+        blackBG.withUnsafeVImageBuffer { buf in
+            guard let base = buf.data else { return }
+            memset(base, 0, buf.rowBytes * 32)
+            for y in 0..<32 {
+                let row = base.advanced(by: y * buf.rowBytes)
+                for x in 0..<64 {
+                    row.storeBytes(of: 255, toByteOffset: x * 4 + 3, as: UInt8.self)
+                }
+            }
+        }
+        let rendered = proc.processBuffer(blackBG)
+        var nonBlackPixels = 0
+        rendered.withUnsafeVImageBuffer { buf in
+            guard let base = buf.data else { return }
+            for y in 0..<32 {
+                let row = base.advanced(by: y * buf.rowBytes)
+                for x in 0..<64 {
+                    if row.load(fromByteOffset: x * 4 + 2, as: UInt8.self) > 10 {
+                        nonBlackPixels += 1
+                    }
+                }
+            }
+        }
+        #expect(nonBlackPixels > 10)
+
+        let tempDir = try TestFixtures.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let mergedURL = tempDir.appending(component: "merged.wav")
+        var mergeJob = TranscodeJob(
+            inputPath: "sine=f=440:r=48000:c=2:d=0.1", outputPath: mergedURL.path(percentEncoded: false))
+        mergeJob.inputs = [
+            InputSpec(path: "sine=f=440:r=48000:c=2:d=0.1", format: "lavfi"),
+            InputSpec(path: "sine=f=880:r=48000:c=2:d=0.1", format: "lavfi"),
+        ]
+        mergeJob.filterComplex = "[0:a][1:a]amerge=inputs=2[m];[m]channelsplit[left][right]"
+        mergeJob.maps = ["[left]"]
+        mergeJob.overwriteExisting = true
+        try await TranscodePipeline.run(job: mergeJob)
+        let probe = try await MediaProbe.inspect(path: mergedURL.path(percentEncoded: false))
+        #expect(probe.streams?.first?.codec_type == "audio")
+    }
 }

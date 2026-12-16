@@ -20,6 +20,8 @@ public struct FilterComplexGraph: Sendable {
         case vstack(inputs: Int, shortest: Bool)
         case concat(inputs: Int, hasVideo: Bool, hasAudio: Bool)
         case amix(inputs: Int, duration: MixDuration)
+        case amerge(inputs: Int)
+        case channelsplit
     }
 
     public struct Node: Sendable {
@@ -135,6 +137,13 @@ public struct FilterComplexGraph: Sendable {
                 default: .longest
                 }
             return .amix(inputs: max(2, n), duration: dur)
+
+        case "amerge":
+            let n = kv["inputs"].flatMap(Int.init) ?? 2
+            return .amerge(inputs: max(2, n))
+
+        case "channelsplit":
+            return .channelsplit
 
         default:
             if let vf = try? VideoFilter.parseChain(item), !vf.isEmpty {
@@ -812,6 +821,46 @@ public enum FilterComplexPipeline {
                 }
                 audioPads[outPadName] = mixed
                 lastAudioPad = outPadName
+
+            case .amerge(let count):
+                let pads = node.inputPads.isEmpty ? (0..<count).map { "\($0):a" } : node.inputPads
+                var tracks: [[Float]] = []
+                for p in pads.prefix(count) {
+                    tracks.append(try await resolveAudioPad(p))
+                }
+                guard tracks.count == count else {
+                    throw FFmpegError.invalidArguments("amerge requires \(count) inputs")
+                }
+                let minFrames = tracks.map { $0.count / max(1, targetChannels) }.min() ?? 0
+                var merged = [Float](repeating: 0, count: minFrames * targetChannels)
+                for f in 0..<minFrames {
+                    for c in 0..<targetChannels {
+                        let srcTrack = tracks[c % tracks.count]
+                        merged[f * targetChannels + c] = srcTrack[f * targetChannels + (c % targetChannels)]
+                    }
+                }
+                audioPads[outPadName] = merged
+                lastAudioPad = outPadName
+
+            case .channelsplit:
+                let inPad = node.inputPads.first ?? "0:a"
+                let src = try await resolveAudioPad(inPad)
+                let frames = src.count / max(1, targetChannels)
+                var left = [Float](repeating: 0, count: frames * targetChannels)
+                var right = [Float](repeating: 0, count: frames * targetChannels)
+                for f in 0..<frames {
+                    let lVal = src[f * targetChannels]
+                    let rVal = targetChannels > 1 ? src[f * targetChannels + 1] : lVal
+                    for c in 0..<targetChannels {
+                        left[f * targetChannels + c] = lVal
+                        right[f * targetChannels + c] = rVal
+                    }
+                }
+                let leftPad = node.outputPads.count > 0 ? node.outputPads[0] : outPadName
+                let rightPad = node.outputPads.count > 1 ? node.outputPads[1] : "\(outPadName)_right"
+                audioPads[leftPad] = left
+                audioPads[rightPad] = right
+                lastAudioPad = leftPad
             }
         }
 
