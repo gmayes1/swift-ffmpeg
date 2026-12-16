@@ -1,8 +1,9 @@
+import Accelerate
 import CoreGraphics
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import CoreVideo
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum VideoFilter: Sendable {
     case null
@@ -114,15 +115,13 @@ public enum VideoFilter: Sendable {
     }
 }
 
-public struct VideoFilterProcessor: @unchecked Sendable {
+public struct VideoFilterProcessor: Sendable {
     public let filters: [VideoFilter]
-    public let context: CIContext
     public let explicitOutputSize: VideoDimensions?
 
     public init(filters: [VideoFilter], explicitOutputSize: VideoDimensions? = nil) {
         self.filters = filters
         self.explicitOutputSize = explicitOutputSize
-        self.context = CIContext(options: [.useSoftwareRenderer: false])
     }
 
     public var isIdentity: Bool {
@@ -165,36 +164,117 @@ public struct VideoFilterProcessor: @unchecked Sendable {
         return (try? VideoDimensions(width: max(1, w), height: max(1, h))) ?? inputSize
     }
 
-    public func apply(to pixelBuffer: CVPixelBuffer) -> CIImage {
-        var image = CIImage(cvPixelBuffer: pixelBuffer)
+    /// Processes a BGRA8888 `CVPixelBuffer` purely in-process using Accelerate `vImage.PixelBuffer`.
+    public func processBGRA(_ source: CVPixelBuffer) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+
+        let w = CVPixelBufferGetWidth(source)
+        let h = CVPixelBufferGetHeight(source)
+        let bpr = CVPixelBufferGetBytesPerRow(source)
+        var current = vImage.PixelBuffer<vImage.Interleaved8x4>(width: w, height: h)
+
+        if let base = CVPixelBufferGetBaseAddress(source) {
+            let view = vImage.PixelBuffer<vImage.Interleaved8x4>(
+                data: base,
+                width: w,
+                height: h,
+                byteCountPerRow: bpr,
+                pixelFormat: vImage.Interleaved8x4.self
+            )
+            view.copy(to: current)
+        }
+
         for filter in filters {
-            image = applySingle(filter, to: image)
+            current = applySingle(filter, to: current)
         }
-        if let explicitOutputSize {
-            image = scaleImage(image, toWidth: explicitOutputSize.width, height: explicitOutputSize.height)
+
+        if let explicitOutputSize,
+           current.width != explicitOutputSize.width || current.height != explicitOutputSize.height {
+            let scaled = vImage.PixelBuffer<vImage.Interleaved8x4>(
+                width: explicitOutputSize.width,
+                height: explicitOutputSize.height
+            )
+            current.scale(destination: scaled)
+            current = scaled
         }
-        return image
+        return current
     }
 
-    public func render(_ image: CIImage, into destination: CVPixelBuffer) {
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        context.render(
-            image,
-            to: destination,
-            bounds: CGRect(
-                x: 0,
-                y: 0,
-                width: CVPixelBufferGetWidth(destination),
-                height: CVPixelBufferGetHeight(destination)
-            ),
-            colorSpace: colorSpace
+    public func render(_ source: vImage.PixelBuffer<vImage.Interleaved8x4>, into destination: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
+        guard let base = CVPixelBufferGetBaseAddress(destination) else { return }
+        let dstView = vImage.PixelBuffer<vImage.Interleaved8x4>(
+            data: base,
+            width: CVPixelBufferGetWidth(destination),
+            height: CVPixelBufferGetHeight(destination),
+            byteCountPerRow: CVPixelBufferGetBytesPerRow(destination),
+            pixelFormat: vImage.Interleaved8x4.self
         )
+        if source.width == dstView.width && source.height == dstView.height {
+            source.copy(to: dstView)
+        } else {
+            source.scale(destination: dstView)
+        }
     }
 
-    private func applySingle(_ filter: VideoFilter, to input: CIImage) -> CIImage {
-        let extent = input.extent
-        let inW = Int(extent.width.rounded())
-        let inH = Int(extent.height.rounded())
+    public func apply(from source: CVPixelBuffer, to destination: CVPixelBuffer) {
+        let processed = processBGRA(source)
+        render(processed, into: destination)
+    }
+
+    public func apply(from source: CVReadOnlyPixelBuffer, to destination: borrowing CVMutablePixelBuffer) {
+        source.withUnsafeBuffer { srcBuf in
+            let processed = processBGRA(srcBuf)
+            destination.withUnsafeBuffer { dstBuf in
+                render(processed, into: dstBuf)
+            }
+        }
+    }
+
+    public func encodeImage(
+        from bgraBuffer: vImage.PixelBuffer<vImage.Interleaved8x4>,
+        formatExtension: String
+    ) throws -> Data {
+        // Convert BGRA8888 -> RGBA8888 for clean CGImage / ImageIO encoding
+        let rgba = vImage.PixelBuffer<vImage.Interleaved8x4>(width: bgraBuffer.width, height: bgraBuffer.height)
+        bgraBuffer.permuteChannels(to: (2, 1, 0, 3), destination: rgba)
+
+        guard let cgFormat = vImage_CGImageFormat(
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+        ),
+        let cgImage = rgba.makeCGImage(cgImageFormat: cgFormat) else {
+            throw FFmpegError.mediaFailure("Failed to construct CGImage for image export.")
+        }
+
+        let utType: UTType = switch formatExtension.lowercased() {
+        case "jpg", "jpeg": .jpeg
+        case "tiff", "tif": .tiff
+        case "heic": .heic
+        default: .png
+        }
+
+        let outputData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(outputData, utType.identifier as CFString, 1, nil) else {
+            throw FFmpegError.unsupportedFormat(formatExtension)
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw FFmpegError.mediaFailure("ImageIO failed to finalize \(formatExtension) image.")
+        }
+        return outputData as Data
+    }
+
+    private func applySingle(
+        _ filter: VideoFilter,
+        to input: vImage.PixelBuffer<vImage.Interleaved8x4>
+    ) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+        let inW = input.width
+        let inH = input.height
 
         switch filter {
         case .null, .format, .fps:
@@ -202,90 +282,135 @@ public struct VideoFilterProcessor: @unchecked Sendable {
 
         case let .scale(targetW, targetH):
             let (outW, outH) = resolveScaleDimensions(inW: inW, inH: inH, targetW: targetW, targetH: targetH)
-            return scaleImage(input, toWidth: outW, height: outH)
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: outW, height: outH)
+            input.scale(destination: dest)
+            return dest
 
         case let .crop(cropW, cropH, optX, optY):
             let actualW = min(cropW, inW)
             let actualH = min(cropH, inH)
             let x = max(0, min(optX ?? (inW - actualW) / 2, inW - actualW))
-            let yTop = max(0, min(optY ?? (inH - actualH) / 2, inH - actualH))
-            // CoreImage uses bottom-left origin; convert FFmpeg top-left y to CoreImage bottom-left y
-            let yBottom = extent.origin.y + CGFloat(inH - yTop - actualH)
-            let rect = CGRect(x: extent.origin.x + CGFloat(x), y: yBottom, width: CGFloat(actualW), height: CGFloat(actualH))
-            let cropped = input.cropped(to: rect)
-            return cropped.transformed(by: CGAffineTransform(translationX: -rect.origin.x, y: -rect.origin.y))
+            let y = max(0, min(optY ?? (inH - actualH) / 2, inH - actualH))
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: actualW, height: actualH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    let srcRowBytes = srcBuf.rowBytes
+                    let dstRowBytes = dstBuf.rowBytes
+                    let copyBytes = actualW * 4
+                    for row in 0..<actualH {
+                        let sOffset = (y + row) * srcRowBytes + x * 4
+                        let dOffset = row * dstRowBytes
+                        memcpy(dBase.advanced(by: dOffset), sBase.advanced(by: sOffset), copyBytes)
+                    }
+                }
+            }
+            return dest
 
         case .hflip:
-            let tx = CGAffineTransform(scaleX: -1, y: 1)
-                .translatedBy(x: -(extent.origin.x * 2 + extent.width), y: 0)
-            return normalizeOrigin(input.transformed(by: tx))
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.reflect(over: .horizontal, destination: dest)
+            return dest
 
         case .vflip:
-            let tx = CGAffineTransform(scaleX: 1, y: -1)
-                .translatedBy(x: 0, y: -(extent.origin.y * 2 + extent.height))
-            return normalizeOrigin(input.transformed(by: tx))
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.reflect(over: .vertical, destination: dest)
+            return dest
 
         case let .transpose(mode):
             // 0: 90 CCW + vflip, 1: 90 CW, 2: 90 CCW, 3: 90 CW + vflip
-            var img = input
+            let rotated = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inH, height: inW)
             switch mode {
             case 0:
-                img = img.transformed(by: CGAffineTransform(rotationAngle: .pi / 2))
-                img = normalizeOrigin(img)
-                img = applySingle(.vflip, to: img)
+                input.rotate(.counterClockwise90Degrees, destination: rotated)
+                let flipped = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inH, height: inW)
+                rotated.reflect(over: .vertical, destination: flipped)
+                return flipped
             case 1:
-                img = img.transformed(by: CGAffineTransform(rotationAngle: -.pi / 2))
+                input.rotate(.clockwise90Degrees, destination: rotated)
+                return rotated
             case 2:
-                img = img.transformed(by: CGAffineTransform(rotationAngle: .pi / 2))
+                input.rotate(.counterClockwise90Degrees, destination: rotated)
+                return rotated
             case 3:
-                img = img.transformed(by: CGAffineTransform(rotationAngle: -.pi / 2))
-                img = normalizeOrigin(img)
-                img = applySingle(.vflip, to: img)
+                input.rotate(.clockwise90Degrees, destination: rotated)
+                let flipped = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inH, height: inW)
+                rotated.reflect(over: .vertical, destination: flipped)
+                return flipped
             default:
-                break
+                return input
             }
-            return normalizeOrigin(img)
 
         case let .eq(brightness, contrast, saturation):
-            let f = CIFilter.colorControls()
-            f.inputImage = input
-            f.brightness = Float(brightness)
-            f.contrast = Float(contrast)
-            f.saturation = Float(saturation)
-            return f.outputImage ?? input
+            // BGRA8888 channel order: [B, G, R, A]
+            let c = Float(contrast)
+            let s = Float(saturation)
+            let bOffset = Float(brightness) * 255.0
+            let rw: Float = 0.2126
+            let gw: Float = 0.7152
+            let bw: Float = 0.0722
+
+            let sr = (1 - s) * rw
+            let sg = (1 - s) * gw
+            let sb = (1 - s) * bw
+
+            let divisor: Int32 = 256
+            let scale = Float(divisor)
+            // 4x4 matrix in column-major order for vImageMatrixMultiply_ARGB8888 ([B, G, R, A])
+            let m00 = Int16(((c * (sb + s)) * scale).rounded())
+            let m01 = Int16(((c * sb) * scale).rounded())
+            let m02 = Int16(((c * sb) * scale).rounded())
+
+            let m10 = Int16(((c * sg) * scale).rounded())
+            let m11 = Int16(((c * (sg + s)) * scale).rounded())
+            let m12 = Int16(((c * sg) * scale).rounded())
+
+            let m20 = Int16(((c * sr) * scale).rounded())
+            let m21 = Int16(((c * sr) * scale).rounded())
+            let m22 = Int16(((c * (sr + s)) * scale).rounded())
+
+            var matrix: [Int16] = [
+                m00, m01, m02, 0,
+                m10, m11, m12, 0,
+                m20, m21, m22, 0,
+                0,   0,   0,   Int16(divisor),
+            ]
+            var preBias: [Int16] = [-128, -128, -128, 0]
+            let postOffset = Int32(((128.0 + bOffset) * scale).rounded())
+            var postBias: [Int32] = [postOffset, postOffset, postOffset, 0]
+
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var sBuf = srcBuf
+                    var dBuf = dstBuf
+                    _ = vImageMatrixMultiply_ARGB8888(
+                        &sBuf,
+                        &dBuf,
+                        &matrix,
+                        divisor,
+                        &preBias,
+                        &postBias,
+                        vImage_Flags(kvImageNoFlags)
+                    )
+                }
+            }
+            return dest
 
         case let .gblur(sigma):
-            let clamped = input.clampedToExtent()
-            let f = CIFilter.gaussianBlur()
-            f.inputImage = clamped
-            f.radius = Float(sigma)
-            return (f.outputImage ?? clamped).cropped(to: extent)
+            let k = max(3, (Int((sigma * 2.0).rounded()) | 1))
+            let temp = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: temp)
+            temp.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+            return dest
 
         case let .boxblur(radius):
-            let clamped = input.clampedToExtent()
-            let f = CIFilter.boxBlur()
-            f.inputImage = clamped
-            f.radius = Float(radius)
-            return (f.outputImage ?? clamped).cropped(to: extent)
+            let k = max(3, (Int((radius * 2.0 + 1.0).rounded()) | 1))
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.boxConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+            return dest
         }
-    }
-
-    private func scaleImage(_ image: CIImage, toWidth outW: Int, height outH: Int) -> CIImage {
-        let normalized = normalizeOrigin(image)
-        let sx = CGFloat(outW) / max(1, normalized.extent.width)
-        let sy = CGFloat(outH) / max(1, normalized.extent.height)
-        let f = CIFilter.lanczosScaleTransform()
-        f.inputImage = normalized
-        f.scale = Float(sy)
-        f.aspectRatio = Float(sx / sy)
-        let scaled = f.outputImage ?? normalized.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-        return scaled.cropped(to: CGRect(x: 0, y: 0, width: outW, height: outH))
-    }
-
-    private func normalizeOrigin(_ image: CIImage) -> CIImage {
-        let origin = image.extent.origin
-        guard origin.x != 0 || origin.y != 0 else { return image }
-        return image.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
     }
 
     private func resolveScaleDimensions(inW: Int, inH: Int, targetW: Int, targetH: Int) -> (Int, Int) {

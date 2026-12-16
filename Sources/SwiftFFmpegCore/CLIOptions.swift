@@ -166,6 +166,7 @@ public struct TranscodeJob: Sendable {
     public var disableAudio: Bool = false
     public var disableSubtitles: Bool = false
     public var overwriteExisting: Bool? = nil // true = -y, false = -n, nil = default
+    public var optimizeForNetworkUse: Bool = false
     public var threads: Int?
     public var logLevel: LogLevel = .info
     public var metadata: [String: String] = [:]
@@ -353,6 +354,7 @@ public enum CLIParser {
         var disableAudio = false
         var disableSubtitles = false
         var overwriteExisting: Bool?
+        var optimizeForNetworkUse = false
         var threads: Int?
         var logLevel: LogLevel = .info
         var metadata: [String: String] = [:]
@@ -391,8 +393,15 @@ public enum CLIParser {
                 return .pixelFormats
             case "-sample_fmts":
                 return .sampleFormats
-            case "-hide_banner", "-nostdin":
+            case "-hide_banner", "-nostdin", "-stats", "-nostats", "-shortest":
                 break
+            case "-movflags":
+                let val = try nextValue(arg, index: &idx).lowercased()
+                if val.contains("faststart") {
+                    optimizeForNetworkUse = true
+                }
+            case "-strict", "-preset", "-crf", "-tune", "-profile:v", "-level", "-pix_fmt_in":
+                _ = try nextValue(arg, index: &idx)
             case "-y":
                 overwriteExisting = true
             case "-n":
@@ -575,6 +584,7 @@ public enum CLIParser {
         job.disableAudio = disableAudio
         job.disableSubtitles = disableSubtitles
         job.overwriteExisting = overwriteExisting
+        job.optimizeForNetworkUse = optimizeForNetworkUse
         job.threads = threads
         job.logLevel = logLevel
         job.metadata = metadata

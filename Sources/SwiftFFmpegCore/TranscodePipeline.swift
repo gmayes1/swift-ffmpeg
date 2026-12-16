@@ -1,11 +1,9 @@
 import Accelerate
 import AVFoundation
-import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
 import System
-import UniformTypeIdentifiers
 import VideoToolbox
 
 public enum TranscodePipeline {
@@ -79,7 +77,7 @@ public enum TranscodePipeline {
             return
         }
 
-        // 8. Full Container-to-Container Transcode (macOS 26/27 AVAssetReader.outputProvider + AVAssetWriter.inputPixelBufferReceiver)
+        // 8. Full Container-to-Container Transcode
         try await transcodeContainer(job: job)
     }
 
@@ -123,6 +121,9 @@ public enum TranscodePipeline {
         try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
             let reader = try AVAssetReader(asset: asset)
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
+            if job.optimizeForNetworkUse {
+                writer.shouldOptimizeForNetworkUse = true
+            }
 
             if let range = try await RemuxPipeline.resolveTimeRange(
                 asset: asset,
@@ -171,7 +172,7 @@ public enum TranscodePipeline {
             var configs: [TrackTaskConfig] = []
 
             for track in selectedTracks {
-                let (descriptions, naturalSize, nominalFPS, preferredTransform) = try await track.load(
+                let (descriptions, naturalSize, _, preferredTransform) = try await track.load(
                     .formatDescriptions,
                     .naturalSize,
                     .nominalFrameRate,
@@ -179,7 +180,7 @@ public enum TranscodePipeline {
                 )
 
                 if track.mediaType == .video {
-                    let codecPref = job.videoCodec ?? defaultVideoCodec(for: fileType)
+                    let codecPref = job.videoCodec ?? "h264"
                     let isPassthrough = codecPref == "copy"
                         && filterProcessor.isIdentity
                         && job.outputFrameRate == nil
@@ -222,15 +223,9 @@ public enum TranscodePipeline {
                         let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
                         input.transform = preferredTransform
 
-                        let pbAttrs = CVPixelBufferCreationAttributes(
-                            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-                            size: CVImageSize(width: outDims.width, height: outDims.height),
-                            compatibility: [.metalTexture]
-                        )
+                        let pbAttrs = makePixelBufferAttributes(width: outDims.width, height: outDims.height)
                         let pbReceiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
-                        let targetFPS = job.outputFrameRate ?? filterProcessor.targetFPS(
-                            defaultFPS: nominalFPS > 0 ? nil : nil
-                        )
+                        let targetFPS = job.outputFrameRate ?? filterProcessor.targetFPS(defaultFPS: nil)
 
                         configs.append(.videoTranscode(
                             provider: UncheckedBox(value: reader.outputProvider(for: output)),
@@ -349,21 +344,12 @@ public enum TranscodePipeline {
                                 if processor.isIdentity {
                                     readOnlyBuffer = videoSample.content
                                 } else {
-                                    let ciImage = videoSample.content.withUnsafeBuffer { processor.apply(to: $0) }
-                                    var mutablePB: CVMutablePixelBuffer
-                                    if let pool = receiver.pixelBufferPool {
-                                        mutablePB = try pool.makeMutablePixelBuffer()
-                                    } else {
-                                        let fallbackAttrs = CVPixelBufferCreationAttributes(
-                                            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-                                            size: CVImageSize(width: outDims.width, height: outDims.height),
-                                            compatibility: [.metalTexture]
-                                        )
-                                        mutablePB = try CVMutablePixelBuffer(fallbackAttrs)
-                                    }
-                                    mutablePB.withUnsafeBuffer { rawOut in
-                                        processor.render(ciImage, into: rawOut)
-                                    }
+                                    let mutablePB = try allocateOutputPixelBuffer(
+                                        pool: receiver.pixelBufferPool,
+                                        width: outDims.width,
+                                        height: outDims.height
+                                    )
+                                    processor.apply(from: videoSample.content, to: mutablePB)
                                     readOnlyBuffer = CVReadOnlyPixelBuffer(mutablePB)
                                 }
 
@@ -469,18 +455,6 @@ public enum TranscodePipeline {
             }
         }
 
-        var filteredPB: CVPixelBuffer?
-        if !processor.isIdentity {
-            CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                outDims.width,
-                outDims.height,
-                kCVPixelFormatType_32BGRA,
-                nil,
-                &filteredPB
-            )
-        }
-
         var bgraBytes = [UInt8](repeating: 0, count: outDims.width * outDims.height * 4)
         var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: outDims.width, height: outDims.height))
         var count = 0
@@ -489,27 +463,28 @@ public enum TranscodePipeline {
             if let limit = job.maxVideoFrames, count >= limit { break }
             try sample.withUnsafeSampleBuffer { cmBuf in
                 guard let imageBuffer = CMSampleBufferGetImageBuffer(cmBuf) else { return }
-                let sourcePB: CVPixelBuffer
                 if processor.isIdentity {
-                    sourcePB = imageBuffer
-                } else if let dest = filteredPB {
-                    let img = processor.apply(to: imageBuffer)
-                    processor.render(img, into: dest)
-                    sourcePB = dest
+                    CVPixelBufferLockBaseAddress(imageBuffer, .readOnly)
+                    defer { CVPixelBufferUnlockBaseAddress(imageBuffer, .readOnly) }
+                    guard let base = CVPixelBufferGetBaseAddress(imageBuffer) else { return }
+                    let bytesPerRow = CVPixelBufferGetBytesPerRow(imageBuffer)
+                    let rowBytes = outDims.width * 4
+                    bgraBytes.withUnsafeMutableBytes { dstRaw in
+                        guard let dstBase = dstRaw.baseAddress else { return }
+                        for y in 0..<outDims.height {
+                            memcpy(dstBase.advanced(by: y * rowBytes), base.advanced(by: y * bytesPerRow), rowBytes)
+                        }
+                    }
                 } else {
-                    sourcePB = imageBuffer
-                }
-
-                CVPixelBufferLockBaseAddress(sourcePB, .readOnly)
-                defer { CVPixelBufferUnlockBaseAddress(sourcePB, .readOnly) }
-                guard let base = CVPixelBufferGetBaseAddress(sourcePB) else { return }
-                let bytesPerRow = CVPixelBufferGetBytesPerRow(sourcePB)
-                let rowBytes = outDims.width * 4
-
-                bgraBytes.withUnsafeMutableBytes { dstRaw in
-                    guard let dstBase = dstRaw.baseAddress else { return }
-                    for y in 0..<outDims.height {
-                        memcpy(dstBase.advanced(by: y * rowBytes), base.advanced(by: y * bytesPerRow), rowBytes)
+                    let processed = processor.processBGRA(imageBuffer)
+                    let rowBytes = outDims.width * 4
+                    processed.withUnsafeVImageBuffer { srcBuf in
+                        bgraBytes.withUnsafeMutableBytes { dstRaw in
+                            guard let srcBase = srcBuf.data, let dstBase = dstRaw.baseAddress else { return }
+                            for y in 0..<outDims.height {
+                                memcpy(dstBase.advanced(by: y * rowBytes), srcBase.advanced(by: y * srcBuf.rowBytes), rowBytes)
+                            }
+                        }
                     }
                 }
 
@@ -549,7 +524,7 @@ public enum TranscodePipeline {
         let processor = VideoFilterProcessor(filters: filters, explicitOutputSize: job.outputDimensions)
         let outDims = processor.outputDimensions(for: inDims)
         let fps = job.outputFrameRate ?? job.inputFrameRate ?? 30.0
-        let avCodec = try resolveAVVideoCodecType(job.videoCodec ?? defaultVideoCodec(for: fileType))
+        let avCodec = try resolveAVVideoCodecType(job.videoCodec ?? "h264")
 
         let inputFD: FileDescriptor = (job.inputPath == "-" || job.inputPath == "pipe:0")
             ? .standardInput
@@ -562,6 +537,9 @@ public enum TranscodePipeline {
 
         try await RemuxPipeline.stageAndPublish(to: destination, overwrite: job.overwriteExisting ?? false) { staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
+            if job.optimizeForNetworkUse {
+                writer.shouldOptimizeForNetworkUse = true
+            }
             var compressionProps: [String: any Sendable] = [:]
             if let bps = job.videoBitrate {
                 compressionProps[AVVideoAverageBitRateKey] = bps
@@ -576,11 +554,7 @@ public enum TranscodePipeline {
             }
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
 
-            let pbAttrs = CVPixelBufferCreationAttributes(
-                pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-                size: CVImageSize(width: outDims.width, height: outDims.height),
-                compatibility: [.metalTexture]
-            )
+            let pbAttrs = makePixelBufferAttributes(width: outDims.width, height: outDims.height)
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
@@ -607,12 +581,7 @@ public enum TranscodePipeline {
                     dstDims: inDims
                 )
 
-                let inAttrs = CVPixelBufferCreationAttributes(
-                    pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-                    size: CVImageSize(width: inDims.width, height: inDims.height),
-                    compatibility: [.metalTexture]
-                )
-                var mutableInput = try CVMutablePixelBuffer(inAttrs)
+                var mutableInput = try makeMutablePixelBuffer(width: inDims.width, height: inDims.height)
                 mutableInput.accessUnsafeMutableRawPlaneBytes { planes in
                     guard let plane = planes.first, let dstBase = plane.bytes.baseAddress else { return }
                     let bpr = plane.properties.bytesPerRow
@@ -629,14 +598,13 @@ public enum TranscodePipeline {
                 if processor.isIdentity {
                     readOnlyPB = CVReadOnlyPixelBuffer(mutableInput)
                 } else {
-                    let img = mutableInput.withUnsafeBuffer { processor.apply(to: $0) }
-                    guard let pool = receiver.pixelBufferPool else {
-                        throw FFmpegError.mediaFailure("Missing pixelBufferPool from AVAssetWriter.")
-                    }
-                    let mutablePB = try pool.makeMutablePixelBuffer()
-                    mutablePB.withUnsafeBuffer { destRaw in
-                        processor.render(img, into: destRaw)
-                    }
+                    let inputReadOnly = CVReadOnlyPixelBuffer(mutableInput)
+                    let mutablePB = try allocateOutputPixelBuffer(
+                        pool: receiver.pixelBufferPool,
+                        width: outDims.width,
+                        height: outDims.height
+                    )
+                    processor.apply(from: inputReadOnly, to: mutablePB)
                     readOnlyPB = CVReadOnlyPixelBuffer(mutablePB)
                 }
 
@@ -692,30 +660,17 @@ public enum TranscodePipeline {
 
         let isSequence = job.outputPath.contains("%")
         let maxFrames = job.maxVideoFrames ?? (isSequence ? Int.max : 1)
-        let ciContext = processor.context
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         var frameIndex = 1
         while let sample = try await provider.next() {
             if frameIndex > maxFrames { break }
-            let renderedData: Data? = sample.withUnsafeSampleBuffer { cmBuf in
+            let renderedData: Data? = try sample.withUnsafeSampleBuffer { cmBuf in
                 guard let pb = CMSampleBufferGetImageBuffer(cmBuf) else { return nil }
-                let img = processor.apply(to: pb)
+                let bgra = processor.processBGRA(pb)
                 let ext = isSequence
                     ? URL(filePath: job.outputPath).pathExtension.lowercased()
                     : formatExtension
-                switch ext {
-                case "png":
-                    return ciContext.pngRepresentation(of: img, format: .RGBA8, colorSpace: colorSpace)
-                case "jpg", "jpeg":
-                    return ciContext.jpegRepresentation(of: img, colorSpace: colorSpace)
-                case "tiff", "tif":
-                    return ciContext.tiffRepresentation(of: img, format: .RGBA8, colorSpace: colorSpace)
-                case "heic":
-                    return ciContext.heifRepresentation(of: img, format: .RGBA8, colorSpace: colorSpace)
-                default:
-                    return ciContext.pngRepresentation(of: img, format: .RGBA8, colorSpace: colorSpace)
-                }
+                return try processor.encodeImage(from: bgra, formatExtension: ext)
             }
 
             guard let data = renderedData else { continue }
@@ -795,14 +750,43 @@ public enum TranscodePipeline {
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Pixel Buffer Helpers
 
-    private static func defaultVideoCodec(for fileType: AVFileType) -> String {
-        switch fileType {
-        case .mov: "h264"
-        default: "h264"
-        }
+    public static func makePixelBufferAttributes(width: Int, height: Int) -> CVPixelBufferCreationAttributes {
+        var attrs = CVPixelBufferCreationAttributes(
+            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
+            size: CVImageSize(width: width, height: height),
+            compatibility: []
+        )
+        attrs.backing = .memory
+        return attrs
     }
+
+    public static func makeMutablePixelBuffer(width: Int, height: Int) throws -> CVMutablePixelBuffer {
+        var ioAttrs = CVPixelBufferCreationAttributes(
+            pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
+            size: CVImageSize(width: width, height: height),
+            compatibility: [.metalTexture]
+        )
+        ioAttrs.backing = .ioSurface
+        if let buffer = try? CVMutablePixelBuffer(ioAttrs) {
+            return buffer
+        }
+        return try CVMutablePixelBuffer(makePixelBufferAttributes(width: width, height: height))
+    }
+
+    private static func allocateOutputPixelBuffer(
+        pool: CVMutablePixelBuffer.Pool?,
+        width: Int,
+        height: Int
+    ) throws -> CVMutablePixelBuffer {
+        if let pool, let pooled = try? pool.makeMutablePixelBuffer() {
+            return pooled
+        }
+        return try makeMutablePixelBuffer(width: width, height: height)
+    }
+
+    // MARK: - Helpers
 
     private static func defaultAudioCodec(for fileType: AVFileType) -> String {
         switch fileType {

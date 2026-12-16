@@ -1,4 +1,5 @@
 import Accelerate
+import AudioToolbox
 import AVFAudio
 import AVFoundation
 import CoreMedia
@@ -114,6 +115,13 @@ public enum AudioFilter: Sendable {
     }
 }
 
+private struct PCMWriteScratch {
+    var u8: [UInt8] = []
+    var i16: [Int16] = []
+    var i32: [Int32] = []
+    var f64: [Double] = []
+}
+
 public enum AudioPipeline {
     public static func decodeToRawPCM(job: TranscodeJob) async throws {
         let rawFormatName = job.outputFormat ?? "s16le"
@@ -185,14 +193,33 @@ public enum AudioPipeline {
             return
         }
 
-        try await decodeWithAVAssetReader(
-            job: job,
-            targetFormat: effectiveFormat,
-            sampleRate: effectiveSampleRate,
-            channels: effectiveChannels,
-            volumeGain: volumeGain,
-            outputFD: outputFD
-        )
+        do {
+            try await decodeWithAVAssetReader(
+                job: job,
+                targetFormat: effectiveFormat,
+                sampleRate: effectiveSampleRate,
+                channels: effectiveChannels,
+                volumeGain: volumeGain,
+                outputFD: outputFD
+            )
+        } catch let readerError {
+            // Fall back to in-process AudioToolbox ExtAudioFile for audio files when AVAssetReader fails
+            guard isLocalFile,
+                  (job.maps.isEmpty || job.maps == ["0:a:0"] || job.maps == ["0"]) else {
+                throw readerError
+            }
+            let handled = try decodeWithExtAudioFile(
+                job: job,
+                targetFormat: effectiveFormat,
+                sampleRate: effectiveSampleRate,
+                channels: effectiveChannels,
+                volumeGain: volumeGain,
+                outputFD: outputFD
+            )
+            if !handled {
+                throw readerError
+            }
+        }
     }
 
     private static func decodeWithAVAudioFileFastPath(
@@ -207,7 +234,6 @@ public enum AudioPipeline {
             return false
         }
 
-        // Only use fast path if the underlying file format matches processingFormat without implicit resampling
         guard file.fileFormat.sampleRate == file.processingFormat.sampleRate,
               file.fileFormat.channelCount == file.processingFormat.channelCount else {
             return false
@@ -261,7 +287,6 @@ public enum AudioPipeline {
             reader.timeRange = range
         }
 
-        // Decode to Float32 if we need volume scaling or unsigned 8-bit conversion; otherwise decode directly to target PCM format!
         let decodeAsFloat = abs(volumeGain - 1.0) > 1e-6 || targetFormat == .u8
         var outputSettings: [String: any Sendable] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -282,10 +307,7 @@ public enum AudioPipeline {
         try reader.start()
 
         var framesEmitted = 0
-        var scratchU8: [UInt8] = []
-        var scratchI16: [Int16] = []
-        var scratchI32: [Int32] = []
-        var scratchF64: [Double] = []
+        var scratch = PCMWriteScratch()
 
         while let readySample = try await provider.next() {
             if let maxFrames = job.maxAudioFrames, framesEmitted >= maxFrames {
@@ -338,67 +360,14 @@ public enum AudioPipeline {
                 } else {
                     let sampleCount = byteCount / MemoryLayout<Float>.size
                     let floatPtr = mData.assumingMemoryBound(to: Float.self)
-                    var gain = volumeGain
-                    let scaled = [Float](unsafeUninitializedCapacity: sampleCount) { dest, count in
-                        vDSP_vsmul(floatPtr, 1, &gain, dest.baseAddress!, 1, vDSP_Length(sampleCount))
-                        count = sampleCount
-                    }
-
-                    switch targetFormat {
-                    case .f32le:
-                        try scaled.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    case .f64le:
-                        scratchF64.resize(count: sampleCount, defaultValue: 0)
-                        scaled.withUnsafeBufferPointer { src in
-                            vDSP_vspdp(src.baseAddress!, 1, &scratchF64, 1, vDSP_Length(sampleCount))
-                        }
-                        try scratchF64.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    case .u8:
-                        scratchU8.resize(count: sampleCount, defaultValue: 0)
-                        for i in 0..<sampleCount {
-                            let clamped = min(max(scaled[i], -1.0), 1.0)
-                            scratchU8[i] = UInt8(clamped * 127.0 + 128.0)
-                        }
-                        try scratchU8.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    case .s16le, .s16be:
-                        scratchI16.resize(count: sampleCount, defaultValue: 0)
-                        for i in 0..<sampleCount {
-                            let clamped = min(max(scaled[i], -1.0), 1.0)
-                            let val = Int16((clamped * 32767.0).rounded())
-                            scratchI16[i] = (targetFormat == .s16be) ? val.bigEndian : val.littleEndian
-                        }
-                        try scratchI16.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    case .s24le:
-                        scratchU8.resize(count: sampleCount * 3, defaultValue: 0)
-                        for i in 0..<sampleCount {
-                            let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
-                            let v = Int32((clamped * 8_388_607.0).rounded())
-                            let base = i * 3
-                            scratchU8[base] = UInt8(truncatingIfNeeded: v)
-                            scratchU8[base + 1] = UInt8(truncatingIfNeeded: v >> 8)
-                            scratchU8[base + 2] = UInt8(truncatingIfNeeded: v >> 16)
-                        }
-                        try scratchU8.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    case .s32le:
-                        scratchI32.resize(count: sampleCount, defaultValue: 0)
-                        for i in 0..<sampleCount {
-                            let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
-                            scratchI32[i] = Int32((clamped * 2_147_483_647.0).rounded()).littleEndian
-                        }
-                        try scratchI32.withUnsafeBytes { raw in
-                            try RawPixelPipeline.writeAll(raw, to: outputFD)
-                        }
-                    }
+                    try writeConvertedFloatSamples(
+                        floatPtr: floatPtr,
+                        sampleCount: sampleCount,
+                        volumeGain: volumeGain,
+                        targetFormat: targetFormat,
+                        scratch: &scratch,
+                        outputFD: outputFD
+                    )
                 }
             }
             framesEmitted += 1
@@ -406,6 +375,185 @@ public enum AudioPipeline {
 
         if reader.status == .failed {
             throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during audio decoding.")
+        }
+    }
+
+    private static func decodeWithExtAudioFile(
+        job: TranscodeJob,
+        targetFormat: AudioSampleFormat,
+        sampleRate: Int?,
+        channels: Int?,
+        volumeGain: Float,
+        outputFD: FileDescriptor
+    ) throws -> Bool {
+        var extFile: ExtAudioFileRef?
+        let openStatus = ExtAudioFileOpenURL(URL(filePath: job.inputPath) as CFURL, &extFile)
+        guard openStatus == noErr, let file = extFile else {
+            return false
+        }
+        defer { ExtAudioFileDispose(file) }
+
+        var fileASBD = AudioStreamBasicDescription()
+        var propSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &propSize, &fileASBD) == noErr else {
+            return false
+        }
+
+        let outRate = Double(sampleRate ?? Int(fileASBD.mSampleRate))
+        let outChannels = UInt32(channels ?? Int(fileASBD.mChannelsPerFrame))
+        let bytesPerSample = UInt32(MemoryLayout<Float>.size)
+
+        var clientASBD = AudioStreamBasicDescription(
+            mSampleRate: outRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: bytesPerSample * outChannels,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: bytesPerSample * outChannels,
+            mChannelsPerFrame: outChannels,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        guard ExtAudioFileSetProperty(
+            file,
+            kExtAudioFileProperty_ClientDataFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+            &clientASBD
+        ) == noErr else {
+            return false
+        }
+
+        if let start = job.startTimeSeconds, start > 0 {
+            let startFrame = Int64((start * fileASBD.mSampleRate).rounded())
+            ExtAudioFileSeek(file, startFrame)
+        }
+
+        let maxOutputFrames: Int64? = if let dur = job.durationSeconds {
+            Int64((dur * outRate).rounded())
+        } else if let to = job.toTimeSeconds {
+            Int64((max(0.0, to - (job.startTimeSeconds ?? 0.0)) * outRate).rounded())
+        } else {
+            nil
+        }
+
+        let chunkFrames: UInt32 = 16_384
+        let bufferByteCount = Int(chunkFrames * clientASBD.mBytesPerFrame)
+        let rawBuffer = UnsafeMutableRawPointer.allocate(byteCount: bufferByteCount, alignment: 16)
+        defer { rawBuffer.deallocate() }
+
+        var scratch = PCMWriteScratch()
+        var totalFramesRead: Int64 = 0
+        var packetsRead = 0
+
+        while true {
+            if let maxPackets = job.maxAudioFrames, packetsRead >= maxPackets { break }
+            var toRead = chunkFrames
+            if let maxFrames = maxOutputFrames {
+                let remaining = maxFrames - totalFramesRead
+                if remaining <= 0 { break }
+                toRead = UInt32(min(Int64(chunkFrames), remaining))
+            }
+
+            var frameCount = toRead
+            var abl = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(
+                    mNumberChannels: outChannels,
+                    mDataByteSize: frameCount * clientASBD.mBytesPerFrame,
+                    mData: rawBuffer
+                )
+            )
+            let readStatus = ExtAudioFileRead(file, &frameCount, &abl)
+            guard readStatus == noErr else {
+                throw FFmpegError.mediaFailure("ExtAudioFileRead failed (OSStatus \(readStatus)).")
+            }
+            if frameCount == 0 { break }
+
+            let sampleCount = Int(frameCount * outChannels)
+            let floatPtr = rawBuffer.assumingMemoryBound(to: Float.self)
+            try writeConvertedFloatSamples(
+                floatPtr: floatPtr,
+                sampleCount: sampleCount,
+                volumeGain: volumeGain,
+                targetFormat: targetFormat,
+                scratch: &scratch,
+                outputFD: outputFD
+            )
+            totalFramesRead += Int64(frameCount)
+            packetsRead += 1
+        }
+
+        return true
+    }
+
+    private static func writeConvertedFloatSamples(
+        floatPtr: UnsafePointer<Float>,
+        sampleCount: Int,
+        volumeGain: Float,
+        targetFormat: AudioSampleFormat,
+        scratch: inout PCMWriteScratch,
+        outputFD: FileDescriptor
+    ) throws {
+        var gain = volumeGain
+        let scaled = [Float](unsafeUninitializedCapacity: sampleCount) { dest, count in
+            vDSP_vsmul(floatPtr, 1, &gain, dest.baseAddress!, 1, vDSP_Length(sampleCount))
+            count = sampleCount
+        }
+
+        switch targetFormat {
+        case .f32le:
+            try scaled.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
+        case .f64le:
+            scratch.f64.resize(count: sampleCount, defaultValue: 0)
+            scaled.withUnsafeBufferPointer { src in
+                vDSP_vspdp(src.baseAddress!, 1, &scratch.f64, 1, vDSP_Length(sampleCount))
+            }
+            try scratch.f64.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
+        case .u8:
+            scratch.u8.resize(count: sampleCount, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(scaled[i], -1.0), 1.0)
+                scratch.u8[i] = UInt8(clamped * 127.0 + 128.0)
+            }
+            try scratch.u8.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
+        case .s16le, .s16be:
+            scratch.i16.resize(count: sampleCount, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(scaled[i], -1.0), 1.0)
+                let val = Int16((clamped * 32767.0).rounded())
+                scratch.i16[i] = (targetFormat == .s16be) ? val.bigEndian : val.littleEndian
+            }
+            try scratch.i16.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
+        case .s24le:
+            scratch.u8.resize(count: sampleCount * 3, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
+                let v = Int32((clamped * 8_388_607.0).rounded())
+                let base = i * 3
+                scratch.u8[base] = UInt8(truncatingIfNeeded: v)
+                scratch.u8[base + 1] = UInt8(truncatingIfNeeded: v >> 8)
+                scratch.u8[base + 2] = UInt8(truncatingIfNeeded: v >> 16)
+            }
+            try scratch.u8.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
+        case .s32le:
+            scratch.i32.resize(count: sampleCount, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
+                scratch.i32[i] = Int32((clamped * 2_147_483_647.0).rounded()).littleEndian
+            }
+            try scratch.i32.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
         }
     }
 
@@ -463,6 +611,9 @@ public enum AudioPipeline {
             AVSampleRateKey: Double(sampleRate),
             AVNumberOfChannelsKey: channels,
         ]
+        if formatID == kAudioFormatAppleLossless || formatID == kAudioFormatFLAC {
+            settings[AVEncoderBitDepthHintKey] = 16
+        }
         if formatID == kAudioFormatMPEG4AAC || formatID == kAudioFormatOpus {
             settings[AVEncoderBitRateKey] = bitrate ?? 128_000
         }

@@ -218,47 +218,60 @@ public enum RawPixelPipeline {
     ) throws(FFmpegError) {
         let pixelCount = byteCount / bytesPerPixel
         if bytesPerPixel == 4, let map = permute4 {
-            // Split into horizontal rows of up to 4096 pixels so Accelerate can multi-thread tile!
-            let tileWidth = 4096
-            let fullRows = pixelCount / tileWidth
-            let tailPixels = pixelCount % tileWidth
-            var perm: [UInt8] = [map[0], map[1], map[2], map[3]]
+            let p0 = map[0], p1 = map[1], p2 = map[2], p3 = map[3]
+            let workerCount = (flags == vImage_Flags(kvImageDoNotTile) || byteCount < (1 << 20))
+                ? 1
+                : max(1, min(ProcessInfo.processInfo.activeProcessorCount, byteCount / (512 << 10)))
 
-            if fullRows > 0 {
-                let rowBytes = tileWidth * 4
+            if workerCount == 1 {
+                var perm: [UInt8] = [p0, p1, p2, p3]
                 var srcBuf = vImage_Buffer(
                     data: UnsafeMutableRawPointer(mutating: source),
-                    height: vImagePixelCount(fullRows),
-                    width: vImagePixelCount(tileWidth),
-                    rowBytes: rowBytes
+                    height: 1,
+                    width: vImagePixelCount(pixelCount),
+                    rowBytes: byteCount
                 )
                 var dstBuf = vImage_Buffer(
                     data: destination,
-                    height: vImagePixelCount(fullRows),
-                    width: vImagePixelCount(tileWidth),
-                    rowBytes: rowBytes
+                    height: 1,
+                    width: vImagePixelCount(pixelCount),
+                    rowBytes: byteCount
                 )
                 let status = vImagePermuteChannels_ARGB8888(&srcBuf, &dstBuf, &perm, flags)
                 guard status == kvImageNoError else { throw .vImageError(status) }
+                return
             }
 
-            if tailPixels > 0 {
-                let byteOffset = fullRows * tileWidth * 4
+            let pixelsPerSlice = (pixelCount + workerCount - 1) / workerCount
+            let srcBaseAddr = Int(bitPattern: source)
+            let dstBaseAddr = Int(bitPattern: destination)
+            nonisolated(unsafe) var firstError: vImage_Error = kvImageNoError
+
+            DispatchQueue.concurrentPerform(iterations: workerCount) { sliceIndex in
+                let startPixel = sliceIndex * pixelsPerSlice
+                if startPixel >= pixelCount { return }
+                let countPixels = min(pixelsPerSlice, pixelCount - startPixel)
+                let offset = startPixel * 4
+                let sliceBytes = countPixels * 4
+                var perm: [UInt8] = [p0, p1, p2, p3]
                 var srcBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(mutating: source.advanced(by: byteOffset)),
+                    data: UnsafeMutableRawPointer(bitPattern: srcBaseAddr + offset)!,
                     height: 1,
-                    width: vImagePixelCount(tailPixels),
-                    rowBytes: tailPixels * 4
+                    width: vImagePixelCount(countPixels),
+                    rowBytes: sliceBytes
                 )
                 var dstBuf = vImage_Buffer(
-                    data: destination.advanced(by: byteOffset),
+                    data: UnsafeMutableRawPointer(bitPattern: dstBaseAddr + offset)!,
                     height: 1,
-                    width: vImagePixelCount(tailPixels),
-                    rowBytes: tailPixels * 4
+                    width: vImagePixelCount(countPixels),
+                    rowBytes: sliceBytes
                 )
                 let status = vImagePermuteChannels_ARGB8888(&srcBuf, &dstBuf, &perm, vImage_Flags(kvImageDoNotTile))
-                guard status == kvImageNoError else { throw .vImageError(status) }
+                if status != kvImageNoError && firstError == kvImageNoError {
+                    firstError = status
+                }
             }
+            guard firstError == kvImageNoError else { throw .vImageError(firstError) }
         } else if bytesPerPixel == 3, let map = permute3 {
             var perm: [UInt8] = [map[0], map[1], map[2]]
             var srcBuf = vImage_Buffer(

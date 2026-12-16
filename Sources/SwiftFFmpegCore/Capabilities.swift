@@ -2,7 +2,7 @@ import Foundation
 
 public enum Capabilities {
     public static let version = "0.2.0"
-    public static let swiftVersionDescription = "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + CoreImage"
+    public static let swiftVersionDescription = "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
     public struct FormatInfo: Sendable {
         public let name: String
@@ -77,16 +77,16 @@ public enum Capabilities {
     public static let filters: [FilterInfo] = [
         .init(name: "aformat", signature: "A->A", description: "Convert audio sample format, sample rate, or channels."),
         .init(name: "anull", signature: "A->A", description: "Pass audio source unchanged to the output."),
-        .init(name: "aresample", signature: "A->A", description: "Resample audio data via AVAudioConverter."),
-        .init(name: "boxblur", signature: "V->V", description: "Blur the input video using CoreImage box blur."),
+        .init(name: "aresample", signature: "A->A", description: "Resample audio data via AudioToolbox."),
+        .init(name: "boxblur", signature: "V->V", description: "Blur the input video using Accelerate vImage box convolution."),
         .init(name: "crop", signature: "V->V", description: "Crop the input video to W:H[:X:Y]."),
-        .init(name: "eq", signature: "V->V", description: "Adjust brightness, contrast, and saturation via CoreImage."),
+        .init(name: "eq", signature: "V->V", description: "Adjust brightness, contrast, and saturation via Accelerate vImage."),
         .init(name: "format", signature: "V->V", description: "Convert the input video to one of the specified pixel formats."),
         .init(name: "fps", signature: "V->V", description: "Force constant frame rate."),
-        .init(name: "gblur", signature: "V->V", description: "Apply Gaussian Blur via CoreImage."),
+        .init(name: "gblur", signature: "V->V", description: "Apply Gaussian-like blur via Accelerate vImage tent convolution."),
         .init(name: "hflip", signature: "V->V", description: "Horizontally flip the input video."),
         .init(name: "null", signature: "V->V", description: "Pass video source unchanged to the output."),
-        .init(name: "scale", signature: "V->V", description: "Scale the input video size via CoreImage / vImage."),
+        .init(name: "scale", signature: "V->V", description: "Scale the input video size via Accelerate vImage."),
         .init(name: "transpose", signature: "V->V", description: "Transpose rows with columns and optionally flip."),
         .init(name: "vflip", signature: "V->V", description: "Vertically flip the input video."),
         .init(name: "volume", signature: "A->A", description: "Change input audio volume (linear multiplier or dB)."),
@@ -96,12 +96,12 @@ public enum Capabilities {
         """
         \(toolName) version \(version) (SwiftFFmpeg, FFmpeg 9.1 CLI compatibility)
         built with \(swiftVersionDescription)
-        configuration: --native-swift --enable-avfoundation --enable-videotoolbox --enable-audiotoolbox --enable-accelerate --enable-coreimage --enable-avfaudio
+        configuration: --native-swift --enable-avfoundation --enable-videotoolbox --enable-audiotoolbox --enable-accelerate --enable-imageio --enable-avfaudio
         AVFoundation   native macOS 27
         VideoToolbox   native macOS 27
         AudioToolbox   native macOS 27
         Accelerate     native vImage
-        CoreImage      native Metal-backed
+        ImageIO        native CGImageDestination
         """
     }
 
