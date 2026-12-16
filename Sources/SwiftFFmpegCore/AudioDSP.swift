@@ -39,6 +39,11 @@ public enum AudioFilter: Sendable {
     case vibrato(frequency: Double, depth: Float)
     case apulsator(hz: Double)
     case haas(delayMs: Double)
+    case earwax
+    case aexciter(amount: Float)
+    case stereowiden(drymix: Float, crossfeed: Float)
+    case crystalizer(intensity: Float)
+    case asoftclip(param: Float)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -303,6 +308,26 @@ public enum AudioFilter: Sendable {
                 let delay = max(0.1, min(40.0, Double(kv["delay"] ?? "2.0") ?? 2.0))
                 filters.append(.haas(delayMs: delay))
 
+            case "earwax":
+                filters.append(.earwax)
+
+            case "aexciter":
+                let amt = Float(max(0.0, min(10.0, Double(kv["amount"] ?? "1.0") ?? 1.0)))
+                filters.append(.aexciter(amount: amt))
+
+            case "stereowiden":
+                let dry = Float(max(0.0, min(1.0, Double(kv["drymix"] ?? "0.8") ?? 0.8)))
+                let cf = Float(max(0.0, min(0.8, Double(kv["crossfeed"] ?? "0.3") ?? 0.3)))
+                filters.append(.stereowiden(drymix: dry, crossfeed: cf))
+
+            case "crystalizer":
+                let i = Float(max(-10.0, min(10.0, Double(kv["i"] ?? "2.0") ?? 2.0)))
+                filters.append(.crystalizer(intensity: i))
+
+            case "asoftclip":
+                let p = Float(max(0.1, min(10.0, Double(kv["param"] ?? "1.0") ?? 1.0)))
+                filters.append(.asoftclip(param: p))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -364,6 +389,11 @@ public final class AudioDSPProcessor {
         case vibrato(frequency: Double, depth: Float, phase: Double)
         case apulsator(hz: Double, phase: Double)
         case haas(delaySamples: Int, ring: [Float], writeIdx: Int)
+        case earwax
+        case aexciter(amount: Float, prev: Float)
+        case stereowiden(drymix: Float, crossfeed: Float)
+        case crystalizer(intensity: Float, prev: Float)
+        case asoftclip(param: Float)
     }
 
     private var stages: [Stage] = []
@@ -506,6 +536,16 @@ public final class AudioDSPProcessor {
             case .haas(let delayMs):
                 let ds = max(1, Int((delayMs / 1000.0) * Double(sampleRate)))
                 stages.append(.haas(delaySamples: ds, ring: [Float](repeating: 0, count: ds), writeIdx: 0))
+            case .earwax:
+                stages.append(.earwax)
+            case .aexciter(let amt):
+                stages.append(.aexciter(amount: amt, prev: 0))
+            case .stereowiden(let dry, let cf):
+                stages.append(.stereowiden(drymix: dry, crossfeed: cf))
+            case .crystalizer(let i):
+                stages.append(.crystalizer(intensity: i, prev: 0))
+            case .asoftclip(let p):
+                stages.append(.asoftclip(param: p))
             }
         }
     }
@@ -917,6 +957,51 @@ public final class AudioDSPProcessor {
                     }
                 }
                 stages[idx] = .haas(delaySamples: delaySamples, ring: ring, writeIdx: writeIdx)
+
+            case .earwax:
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let l = samples[base]
+                        let r = samples[base + 1]
+                        samples[base] = max(-1.0, min(1.0, 0.85 * l + 0.15 * r))
+                        samples[base + 1] = max(-1.0, min(1.0, 0.85 * r + 0.15 * l))
+                    }
+                }
+
+            case .aexciter(let amt, var prev):
+                for i in samples.indices {
+                    let hp = samples[i] - prev
+                    prev = samples[i]
+                    let harm = tanhf(hp * 2.0) * 0.1 * amt
+                    samples[i] = max(-1.0, min(1.0, samples[i] + harm))
+                }
+                stages[idx] = .aexciter(amount: amt, prev: prev)
+
+            case .stereowiden(let dry, let cf):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let l = samples[base]
+                        let r = samples[base + 1]
+                        samples[base] = max(-1.0, min(1.0, dry * l - cf * r))
+                        samples[base + 1] = max(-1.0, min(1.0, dry * r - cf * l))
+                    }
+                }
+
+            case .crystalizer(let intensity, var prev):
+                let k = intensity * 0.05
+                for i in samples.indices {
+                    let cur = samples[i]
+                    samples[i] = max(-1.0, min(1.0, cur + (cur - prev) * k))
+                    prev = cur
+                }
+                stages[idx] = .crystalizer(intensity: intensity, prev: prev)
+
+            case .asoftclip(let param):
+                for i in samples.indices {
+                    samples[i] = tanhf(samples[i] * param) / max(0.01, tanhf(param))
+                }
             }
         }
 

@@ -102,4 +102,16 @@ public enum AdditionalProtocols {
         let box = try AES.GCM.SealedBox(combined: combined)
         return try AES.GCM.open(box, using: symKey)
     }
+
+    // MARK: - tee: Multi-Sink Writer & md5: Protocol
+
+    public static func writeTee(_ data: Data, paths: [String]) throws {
+        for p in paths {
+            try data.write(to: URL(fileURLWithPath: p))
+        }
+    }
+
+    public static func md5ProtocolHex(_ data: Data) -> String {
+        Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 }

@@ -392,6 +392,21 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "voc" {
             return try V08Formats.probeVOC(url: url)
         }
+        if ext == "ff" || ext == "farbfeld" {
+            return try V09Formats.probeFarbfeld(url: url)
+        }
+        if ext == "pbm" {
+            return try V09Formats.probePBM(url: url)
+        }
+        if ext == "sgi" {
+            return try V09Formats.probeSGI(url: url)
+        }
+        if ext == "pcx" {
+            return try V09Formats.probePCX(url: url)
+        }
+        if ext == "iff" {
+            return try V09Formats.probeIFF(url: url)
+        }
 
         var tempSymlinkDir: URL?
         defer {

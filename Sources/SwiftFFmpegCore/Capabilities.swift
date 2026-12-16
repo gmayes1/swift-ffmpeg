@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.8.0"
+    public static let version = "0.9.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -69,6 +69,7 @@ public enum Capabilities {
             name: "f64le", description: "PCM 64-bit floating-point little-endian", canDemux: false,
             canMux: true),
         .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: false),
+        .init(name: "farbfeld", description: "Farbfeld 16-bit RGBA image", canDemux: true, canMux: true),
         .init(name: "flv", description: "FLV (Flash Video)", canDemux: true, canMux: true),
         .init(name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true, canMux: true),
         .init(name: "h264", description: "raw H.264 video (Annex-B)", canDemux: true, canMux: false),
@@ -77,12 +78,14 @@ public enum Capabilities {
         .init(
             name: "heic", description: "High Efficiency Image File Format", canDemux: true, canMux: true),
         .init(name: "hls", description: "Apple HTTP Live Streaming", canDemux: false, canMux: true),
+        .init(name: "iff", description: "IFF (Interchange File Format)", canDemux: true, canMux: false),
         .init(name: "image2", description: "image2 sequence", canDemux: true, canMux: true),
         .init(name: "ivf", description: "On2 IVF (VP8/VP9/AV1 elementary)", canDemux: true, canMux: true),
         .init(name: "jpeg", description: "JPEG image", canDemux: true, canMux: true),
         .init(name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
         .init(name: "lrc", description: "LRC lyrics", canDemux: true, canMux: true),
         .init(name: "md5", description: "MD5 testing", canDemux: false, canMux: true),
+        .init(name: "microdvd", description: "MicroDVD subtitle format", canDemux: true, canMux: true),
         .init(name: "m4a", description: "QuickTime / MOV / M4A", canDemux: true, canMux: true),
         .init(name: "m4v", description: "raw MPEG-4 video / M4V", canDemux: true, canMux: true),
         .init(name: "matroska", description: "Matroska (native EBML)", canDemux: true, canMux: true),
@@ -99,6 +102,8 @@ public enum Capabilities {
         .init(name: "ogg", description: "Ogg (Vorbis/Opus/Theora)", canDemux: true, canMux: true),
         .init(name: "opus", description: "Ogg Opus", canDemux: true, canMux: true),
         .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
+        .init(name: "pbm_pipe", description: "piped pbm sequence", canDemux: true, canMux: true),
+        .init(name: "pcx_pipe", description: "piped pcx sequence", canDemux: true, canMux: false),
         .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
         .init(name: "png", description: "PNG image", canDemux: true, canMux: true),
         .init(name: "ppm", description: "PPM (Portable PixelMap) image", canDemux: true, canMux: true),
@@ -117,6 +122,7 @@ public enum Capabilities {
         .init(
             name: "s32le", description: "PCM signed 32-bit little-endian", canDemux: false, canMux: true),
         .init(name: "s8", description: "PCM signed 8-bit", canDemux: false, canMux: true),
+        .init(name: "sgi_pipe", description: "piped sgi sequence", canDemux: true, canMux: false),
         .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
         .init(name: "tiff", description: "TIFF image", canDemux: true, canMux: true),
         .init(name: "ttml", description: "TTML subtitle", canDemux: false, canMux: true),
@@ -291,6 +297,21 @@ public enum Capabilities {
             name: "roq_dpcm", description: "DPCM id RoQ (pure Swift)", kind: "A",
             canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
+            name: "farbfeld", description: "Farbfeld 16-bit RGBA image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pbm", description: "PBM (Portable BitMap) image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_u24le", description: "PCM unsigned 24-bit little-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_u32le", description: "PCM unsigned 32-bit little-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "sol_dpcm", description: "DPCM Sol (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -340,6 +361,16 @@ public enum Capabilities {
         .init(name: "noise", signature: "V->V", description: "Add noise."),
         .init(name: "sobel", signature: "V->V", description: "Apply sobel operator."),
         .init(name: "vibrato", signature: "A->A", description: "Sinusoidal phase modulation."),
+        .init(name: "aexciter", signature: "A->A", description: "Enhance high frequency part of audio."),
+        .init(name: "asoftclip", signature: "A->A", description: "Audio Soft Clipper."),
+        .init(name: "crystalizer", signature: "A->A", description: "Simple audio noise sharpening filter."),
+        .init(name: "earwax", signature: "A->A", description: "Widen the stereo image."),
+        .init(name: "posterize", signature: "V->V", description: "Reduce number of color levels."),
+        .init(name: "prewitt", signature: "V->V", description: "Apply prewitt operator."),
+        .init(name: "roberts", signature: "V->V", description: "Apply roberts cross operator."),
+        .init(name: "solarize", signature: "V->V", description: "Apply Sabattier solarization effect."),
+        .init(name: "stereowiden", signature: "A->A", description: "Apply stereo widening effect."),
+        .init(name: "threshold", signature: "V->V", description: "Threshold first video stream."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
@@ -592,12 +623,14 @@ public enum Capabilities {
           file
           http
           https
+          md5
           pipe
           rtmp
           rtp
           rtsp
           subfile
           tcp
+          tee
           udp
         Output:
           file
@@ -605,6 +638,7 @@ public enum Capabilities {
           rtmp
           rtp
           tcp
+          tee
           udp
         """
     }
