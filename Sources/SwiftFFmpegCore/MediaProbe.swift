@@ -425,6 +425,9 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "fits" || ext == "fit" {
             return try V10Formats.probeFITS(url: url)
         }
+        if let sigProbe = try UniversalContainersAndSubtitles.probeBySignature(url: url, ext: ext) {
+            return sigProbe
+        }
 
         var tempSymlinkDir: URL?
         defer {

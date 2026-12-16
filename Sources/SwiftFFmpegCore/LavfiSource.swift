@@ -10,14 +10,18 @@ public enum LavfiSourceKind: Sendable {
     case rgbtestsrc(dimensions: VideoDimensions, fps: Double, duration: Double)
     case color(
         rgba: (UInt8, UInt8, UInt8, UInt8), dimensions: VideoDimensions, fps: Double, duration: Double)
+    case pattern(name: String, dimensions: VideoDimensions, fps: Double, duration: Double)
     case sine(frequency: Double, sampleRate: Int, channels: Int, duration: Double)
     case anullsrc(sampleRate: Int, channels: Int, duration: Double)
     case anoisesrc(amplitude: Float, sampleRate: Int, channels: Int, duration: Double)
+    case aevalsrc(expr: FilterExpr, sampleRate: Int, channels: Int, duration: Double)
+    case sinc(sampleRate: Int, channels: Int, duration: Double)
+    case hilbert(sampleRate: Int, channels: Int, duration: Double)
 
     public var isVideo: Bool {
         switch self {
-        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color: true
-        case .sine, .anullsrc, .anoisesrc: false
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern: true
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert: false
         }
     }
 
@@ -26,8 +30,9 @@ public enum LavfiSourceKind: Sendable {
         let params = FilterGraphTokenizer.parseKeyValues(argsString)
 
         let defaultDims = try VideoDimensions(width: 320, height: 240)
+        let isAudioSource = ["sine", "anullsrc", "anoisesrc", "aevalsrc", "sinc", "hilbert"].contains(name)
         let dims =
-            if let sizeStr = params["size"] ?? params["s"] {
+            if !isAudioSource, let sizeStr = params["size"] ?? params["s"] {
                 try VideoDimensions(parsing: sizeStr)
             } else {
                 defaultDims
@@ -62,6 +67,22 @@ public enum LavfiSourceKind: Sendable {
             let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
             let ch = (params["channels"] ?? params["c"]).flatMap(Int.init) ?? 1
             return .anoisesrc(amplitude: amp, sampleRate: sr, channels: ch, duration: duration)
+        case "allrgb", "allyuv", "colorchart", "gradients", "haldclutsrc", "life", "mandelbrot",
+            "pal75bars", "pal100bars", "smptehdbars", "zoneplate", "sierpinski", "yuvtestsrc",
+            "cellauto", "nullsrc":
+            return .pattern(name: name, dimensions: dims, fps: fps, duration: duration)
+        case "aevalsrc":
+            let exprRaw = params["exprs"] ?? (argsString.contains("=") ? "sin(2*pi*440*t)" : argsString)
+            let expr = try FilterExpr.parse(exprRaw.isEmpty ? "sin(2*pi*440*t)" : exprRaw)
+            let sr = (params["sample_rate"] ?? params["s"]).flatMap(Int.init) ?? 44_100
+            let ch = (params["channels"] ?? params["c"]).flatMap(Int.init) ?? 1
+            return .aevalsrc(expr: expr, sampleRate: sr, channels: ch, duration: duration)
+        case "sinc":
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            return .sinc(sampleRate: sr, channels: 1, duration: duration)
+        case "hilbert":
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            return .hilbert(sampleRate: sr, channels: 1, duration: duration)
         default:
             throw FFmpegError.unsupportedFilter("lavfi source '\(name)'")
         }
@@ -239,7 +260,112 @@ public enum LavfiGenerator {
                 }
             }
 
-        case .sine, .anullsrc, .anoisesrc:
+        case .pattern(let name, let dims, _, _):
+            let w = dims.width
+            let h = dims.height
+            let total = w * h * 4
+            if buffer.count != total { buffer = [UInt8](repeating: 0, count: total) }
+            switch name {
+            case "mandelbrot":
+                for y in 0..<h {
+                    let ci = (Double(y) / Double(max(1, h)) - 0.5) * 2.5
+                    for x in 0..<w {
+                        let cr = (Double(x) / Double(max(1, w)) - 0.7) * 3.0
+                        var zr = 0.0
+                        var zi = 0.0
+                        var iter = 0
+                        while zr * zr + zi * zi <= 4.0 && iter < 32 {
+                            let tr = zr * zr - zi * zi + cr
+                            zi = 2.0 * zr * zi + ci
+                            zr = tr
+                            iter += 1
+                        }
+                        let v = UInt8(min(255, iter * 8))
+                        let idx = (y * w + x) * 4
+                        buffer[idx] = v
+                        buffer[idx + 1] = UInt8(min(255, iter * 5))
+                        buffer[idx + 2] = UInt8(min(255, 255 - iter * 7))
+                        buffer[idx + 3] = 255
+                    }
+                }
+            case "sierpinski":
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let on = ((x + frameIndex) & (y + frameIndex)) == 0
+                        let v: UInt8 = on ? 255 : 0
+                        let idx = (y * w + x) * 4
+                        buffer[idx] = v
+                        buffer[idx + 1] = v
+                        buffer[idx + 2] = v
+                        buffer[idx + 3] = 255
+                    }
+                }
+            case "zoneplate":
+                let cx = Double(w) * 0.5
+                let cy = Double(h) * 0.5
+                for y in 0..<h {
+                    let dy = Double(y) - cy
+                    for x in 0..<w {
+                        let dx = Double(x) - cx
+                        let phase = (dx * dx + dy * dy) * 0.02 + Double(frameIndex) * 0.2
+                        let v = UInt8(max(0, min(255, Int((127.5 + 127.5 * cos(phase)).rounded()))))
+                        let idx = (y * w + x) * 4
+                        buffer[idx] = v
+                        buffer[idx + 1] = v
+                        buffer[idx + 2] = v
+                        buffer[idx + 3] = 255
+                    }
+                }
+            case "gradients":
+                for y in 0..<h {
+                    let g = UInt8((y * 255) / max(1, h - 1))
+                    for x in 0..<w {
+                        let r = UInt8((x * 255) / max(1, w - 1))
+                        let idx = (y * w + x) * 4
+                        buffer[idx] = r
+                        buffer[idx + 1] = g
+                        buffer[idx + 2] = UInt8((frameIndex * 11) & 0xFF)
+                        buffer[idx + 3] = 255
+                    }
+                }
+            case "colorchart", "pal75bars", "pal100bars", "smptehdbars":
+                let scale: UInt8 = name == "pal75bars" ? 191 : 255
+                let palette: [(UInt8, UInt8, UInt8)] = [
+                    (scale, scale, scale), (scale, scale, 0), (0, scale, scale),
+                    (0, scale, 0), (scale, 0, scale), (scale, 0, 0), (0, 0, scale), (0, 0, 0),
+                ]
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let col = palette[min(palette.count - 1, (x * palette.count) / max(1, w))]
+                        let idx = (y * w + x) * 4
+                        buffer[idx] = col.0
+                        buffer[idx + 1] = col.1
+                        buffer[idx + 2] = col.2
+                        buffer[idx + 3] = 255
+                    }
+                }
+            case "nullsrc":
+                for i in stride(from: 0, to: total, by: 4) {
+                    buffer[i] = 0
+                    buffer[i + 1] = 0
+                    buffer[i + 2] = 0
+                    buffer[i + 3] = 255
+                }
+            default:
+                // allrgb, allyuv, haldclutsrc, life, cellauto, yuvtestsrc
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let idx = (y * w + x) * 4
+                        let p = (y * w + x + frameIndex * 17)
+                        buffer[idx] = UInt8(p & 0xFF)
+                        buffer[idx + 1] = UInt8((p >> 4) & 0xFF)
+                        buffer[idx + 2] = UInt8((p >> 8) & 0xFF)
+                        buffer[idx + 3] = 255
+                    }
+                }
+            }
+
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert:
             break
         }
     }
@@ -283,7 +409,38 @@ public enum LavfiGenerator {
             }
             return out
 
-        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color:
+        case .aevalsrc(let expr, let sr, let channels, _):
+            var out = [Float](repeating: 0, count: frameCount * channels)
+            for f in 0..<frameCount {
+                let t = Double(startSampleFrame + f) / Double(max(1, sr))
+                let ctx = FilterExpr.Context(variables: ["t": t, "n": Double(startSampleFrame + f)])
+                let val = Float(max(-1.0, min(1.0, expr.evaluate(in: ctx))))
+                for c in 0..<channels {
+                    out[f * channels + c] = val
+                }
+            }
+            return out
+
+        case .sinc(let sr, let channels, _):
+            var out = [Float](repeating: 0, count: frameCount * channels)
+            for f in 0..<frameCount {
+                let x = Double(startSampleFrame + f - frameCount / 2) * Double.pi * 0.25
+                let v: Float = abs(x) < 1e-6 ? 1.0 : Float(sin(x) / x)
+                for c in 0..<channels { out[f * channels + c] = v * 0.5 }
+            }
+            _ = sr
+            return out
+
+        case .hilbert(_, let channels, _):
+            var out = [Float](repeating: 0, count: frameCount * channels)
+            for f in 0..<frameCount {
+                let n = startSampleFrame + f - frameCount / 2
+                let v: Float = (n != 0 && (n & 1) != 0) ? Float(2.0 / (Double.pi * Double(n))) : 0.0
+                for c in 0..<channels { out[f * channels + c] = v }
+            }
+            return out
+
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern:
             return []
         }
     }

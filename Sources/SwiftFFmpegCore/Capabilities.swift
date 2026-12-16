@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.0.0"
+    public static let version = "1.1.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -141,6 +141,31 @@ public enum Capabilities {
         .init(name: "webvtt", description: "WebVTT subtitle", canDemux: true, canMux: true),
         .init(name: "webp", description: "WebP image", canDemux: true, canMux: false),
         .init(name: "yuv4mpegpipe", description: "YUV4MPEG pipe", canDemux: true, canMux: true),
+        .init(name: "3gp", description: "3GP (3GPP file format)", canDemux: true, canMux: true),
+        .init(name: "3g2", description: "3GP2 (3GPP2 file format)", canDemux: true, canMux: true),
+        .init(name: "amr", description: "3GPP AMR", canDemux: true, canMux: false),
+        .init(name: "ape", description: "Monkey's Audio", canDemux: true, canMux: false),
+        .init(name: "bink", description: "Bink", canDemux: true, canMux: false),
+        .init(name: "crc", description: "CRC testing (Adler-32)", canDemux: false, canMux: true),
+        .init(name: "dsf", description: "DSD Stream File (DSF)", canDemux: true, canMux: false),
+        .init(name: "ffmetadata", description: "FFmpeg metadata in text", canDemux: true, canMux: true),
+        .init(name: "framecrc", description: "framecrc testing (Adler-32)", canDemux: false, canMux: true),
+        .init(name: "hdr_pipe", description: "piped hdr sequence (Radiance RGBE)", canDemux: true, canMux: true),
+        .init(name: "ico", description: "Microsoft Windows ICO", canDemux: true, canMux: false),
+        .init(name: "j2k_pipe", description: "piped j2k sequence", canDemux: true, canMux: false),
+        .init(name: "mpl2", description: "MPL2 subtitles", canDemux: true, canMux: false),
+        .init(name: "nistsphere", description: "NIST SPHERE", canDemux: true, canMux: false),
+        .init(name: "phm_pipe", description: "piped phm sequence (Portable HalfMap)", canDemux: true, canMux: true),
+        .init(name: "r3d", description: "REDCODE R3D", canDemux: true, canMux: false),
+        .init(name: "rm", description: "RealMedia", canDemux: true, canMux: false),
+        .init(name: "sami", description: "SAMI subtitle format", canDemux: true, canMux: false),
+        .init(name: "scc", description: "Scenarist Closed Captions", canDemux: true, canMux: false),
+        .init(name: "smk", description: "Smacker", canDemux: true, canMux: false),
+        .init(name: "sox", description: "SoX native", canDemux: true, canMux: false),
+        .init(name: "sup", description: "raw HDMV PGS subtitles", canDemux: true, canMux: false),
+        .init(name: "tak", description: "raw TAK", canDemux: true, canMux: false),
+        .init(name: "tta", description: "TTA (True Audio)", canDemux: true, canMux: false),
+        .init(name: "wv", description: "raw WavPack", canDemux: true, canMux: false),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -334,6 +359,42 @@ public enum Capabilities {
             name: "pfm", description: "PFM (Portable FloatMap) HDR image (pure Swift)", kind: "V",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
+            name: "dfpwm", description: "DFPWM1a audio (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "pcm_f16le", description: "PCM 16.8/Float16 little-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_zork", description: "PCM Zork (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "sdx2_dpcm", description: "DPCM Squareroot-Delta-Exact (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "xan_dpcm", description: "DPCM Xan (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "s302m", description: "SMPTE 302M (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "v308", description: "Uncompressed packed 4:4:4 (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "v410", description: "Uncompressed 4:4:4 10-bit (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "r210", description: "Uncompressed RGB 10-bit (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "zlib", description: "LCL ZLIB lossless (Apple Compression)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "hdr", description: "HDR (Radiance RGBE) image (pure Swift)", kind: "V",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "phm", description: "PHM (Portable HalfMap) image (pure Swift)", kind: "V",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -407,6 +468,86 @@ public enum Capabilities {
         .init(name: "kirsch", signature: "V->V", description: "Apply kirsch operator."),
         .init(name: "laplacian", signature: "V->V", description: "Apply laplacian edge operator."),
         .init(name: "monochrome", signature: "V->V", description: "Convert video to gray using custom color filter."),
+        .init(name: "acopy", signature: "A->A", description: "Copy the input audio unchanged to the output."),
+        .init(name: "adeclip", signature: "A->A", description: "Remove clipping from input audio."),
+        .init(name: "adecorrelate", signature: "A->A", description: "Apply decorrelation to input audio."),
+        .init(name: "adelay", signature: "A->A", description: "Delay one or more audio channels."),
+        .init(name: "adenorm", signature: "A->A", description: "Remedy denormals by adding extremely low-level noise."),
+        .init(name: "aderivative", signature: "A->A", description: "Compute derivative of input audio."),
+        .init(name: "adrc", signature: "A->A", description: "Audio Spectral Dynamic Range Controller."),
+        .init(name: "aemphasis", signature: "A->A", description: "Audio emphasis."),
+        .init(
+            name: "aeval", signature: "A->A", description: "Filter audio signal according to a specified expression."),
+        .init(name: "aevalsrc", signature: "|->A", description: "Generate an audio signal generated by an expression."),
+        .init(name: "afreqshift", signature: "A->A", description: "Apply frequency shifting to input audio."),
+        .init(name: "aintegral", signature: "A->A", description: "Compute integral of input audio."),
+        .init(name: "allrgb", signature: "|->V", description: "Generate all RGB colors."),
+        .init(name: "allyuv", signature: "|->V", description: "Generate all YUV colors."),
+        .init(name: "aloop", signature: "A->A", description: "Loop audio samples."),
+        .init(name: "apad", signature: "A->A", description: "Pad audio with silence."),
+        .init(name: "aphaseshift", signature: "A->A", description: "Apply phase shifting to input audio."),
+        .init(name: "apsyclip", signature: "A->A", description: "Audio Psychoacoustic Clipper."),
+        .init(
+            name: "asetnsamples", signature: "A->A",
+            description: "Set the number of samples for each output audio frames."),
+        .init(name: "asetpts", signature: "A->A", description: "Set PTS for the output audio frame."),
+        .init(name: "asetrate", signature: "A->A", description: "Change the sample rate without altering the data."),
+        .init(name: "asettb", signature: "A->A", description: "Set timebase for the audio output link."),
+        .init(name: "ashowinfo", signature: "A->A", description: "Show textual information for each audio frame."),
+        .init(name: "astats", signature: "A->A", description: "Show time domain statistics about audio frames."),
+        .init(name: "asubcut", signature: "A->A", description: "Cut subwoofer frequencies."),
+        .init(name: "asupercut", signature: "A->A", description: "Cut super frequencies."),
+        .init(name: "asuperpass", signature: "A->A", description: "Apply high order Butterworth band-pass filter."),
+        .init(name: "asuperstop", signature: "A->A", description: "Apply high order Butterworth band-stop filter."),
+        .init(name: "atilt", signature: "A->A", description: "Apply spectral tilt to audio."),
+        .init(name: "atrim", signature: "A->A", description: "Pick one continuous section from the input audio."),
+        .init(name: "bilateral", signature: "V->V", description: "Apply Bilateral filter."),
+        .init(name: "blackdetect", signature: "V->V", description: "Detect video intervals that are (almost) black."),
+        .init(name: "blurdetect", signature: "V->V", description: "Determine blurriness of frames."),
+        .init(name: "bwdif", signature: "V->V", description: "Deinterlace the input image."),
+        .init(name: "cas", signature: "V->V", description: "Contrast Adaptive Sharpen."),
+        .init(
+            name: "cellauto", signature: "|->V",
+            description: "Create pattern generated by an elementary cellular automaton."),
+        .init(name: "colorchart", signature: "|->V", description: "Generate color checker chart."),
+        .init(name: "colorcontrast", signature: "V->V", description: "Adjust color contrast between RGB components."),
+        .init(name: "colorize", signature: "V->V", description: "Overlay a solid color on the video stream."),
+        .init(name: "colortemperature", signature: "V->V", description: "Adjust color temperature of video."),
+        .init(name: "convolution", signature: "V->V", description: "Apply convolution filter."),
+        .init(name: "copy", signature: "V->V", description: "Copy the input video unchanged to the output."),
+        .init(name: "cropdetect", signature: "V->V", description: "Auto-detect crop size."),
+        .init(name: "deflate", signature: "V->V", description: "Apply deflate effect."),
+        .init(name: "drawgrid", signature: "V->V", description: "Draw a colored grid on the input video."),
+        .init(name: "gradients", signature: "|->V", description: "Draw a gradients."),
+        .init(name: "haldclutsrc", signature: "|->V", description: "Provide an identity Hald CLUT."),
+        .init(name: "hilbert", signature: "|->A", description: "Generate a Hilbert transform FIR coefficients."),
+        .init(name: "hqdn3d", signature: "V->V", description: "Apply a High Quality 3D Denoiser."),
+        .init(name: "inflate", signature: "V->V", description: "Apply inflate effect."),
+        .init(name: "life", signature: "|->V", description: "Create life."),
+        .init(name: "limiter", signature: "V->V", description: "Limit pixels components to the specified range."),
+        .init(name: "mandelbrot", signature: "|->V", description: "Render a Mandelbrot fractal."),
+        .init(name: "median", signature: "V->V", description: "Apply Median filter."),
+        .init(name: "nullsrc", signature: "|->V", description: "Null video source, return unprocessed video frames."),
+        .init(name: "pal75bars", signature: "|->V", description: "Generate PAL 75% color bars."),
+        .init(name: "pal100bars", signature: "|->V", description: "Generate PAL 100% color bars."),
+        .init(name: "scharr", signature: "V->V", description: "Apply scharr operator."),
+        .init(name: "scroll", signature: "V->V", description: "Scroll input video."),
+        .init(name: "separatefields", signature: "V->V", description: "Split input video frames into fields."),
+        .init(name: "setdar", signature: "V->V", description: "Set the frame display aspect ratio."),
+        .init(name: "setsar", signature: "V->V", description: "Set the pixel sample aspect ratio."),
+        .init(name: "showinfo", signature: "V->V", description: "Show textual information for each video frame."),
+        .init(name: "sierpinski", signature: "|->V", description: "Render a Sierpinski fractal."),
+        .init(name: "signalstats", signature: "V->V", description: "Generate statistics from video analysis."),
+        .init(
+            name: "sinc", signature: "|->A",
+            description:
+                "Generate a sinc kaiser-windowed low-pass, high-pass, band-pass, or band-reject FIR coefficients."),
+        .init(name: "smptehdbars", signature: "|->V", description: "Generate SMPTE HD color bars."),
+        .init(name: "swapuv", signature: "V->V", description: "Swap U and V components."),
+        .init(name: "vibrance", signature: "V->V", description: "Boost or alter saturation."),
+        .init(name: "weave", signature: "V->V", description: "Weave input video fields into frames."),
+        .init(name: "yuvtestsrc", signature: "|->V", description: "Generate YUV test pattern."),
+        .init(name: "zoneplate", signature: "|->V", description: "Generate zone-plate."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
@@ -653,31 +794,78 @@ public enum Capabilities {
         """
         Supported file protocols:
         Input:
+          async
           cache
           concat
+          concatf
           crypto
           data
+          dtls
+          fd
+          ffrtmpcrypt
+          ffrtmphttp
           file
+          ftp
+          gopher
+          gophers
           http
+          httpproxy
           https
+          ipfs
+          ipns
           md5
+          mmsh
+          mmst
           pipe
           rtmp
+          rtmpe
+          rtmps
+          rtmpt
+          rtmpte
+          rtmpts
           rtp
           rtsp
           sha256
+          shared
+          srtp
           subfile
           tcp
-          tee
+          tls
           udp
+          udplite
+          unix
         Output:
+          crypto
+          dtls
+          fd
+          ffrtmpcrypt
+          ffrtmphttp
           file
+          ftp
+          gopher
+          gophers
+          http
+          httpproxy
+          https
+          icecast
+          md5
           pipe
+          prompeg
           rtmp
+          rtmpe
+          rtmps
+          rtmpt
+          rtmpte
+          rtmpts
           rtp
+          sha256
+          srtp
           tcp
           tee
+          tls
           udp
+          udplite
+          unix
         """
     }
 }

@@ -383,7 +383,8 @@ public enum TranscodePipeline {
             let (srcRate, srcCh, dur): (Int, Int, Double) =
                 switch src {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
-                    .anoisesrc(_, let r, let c, let d):
+                    .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
+                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
                     (r, c, d)
                 default: (44_100, 1, 5.0)
                 }
@@ -451,7 +452,8 @@ public enum TranscodePipeline {
                 .testsrc2(let d, let f, let l),
                 .smptebars(let d, let f, let l),
                 .rgbtestsrc(let d, let f, let l),
-                .color(_, let d, let f, let l):
+                .color(_, let d, let f, let l),
+                .pattern(_, let d, let f, let l):
                 (d, f, l)
             default: (try VideoDimensions(width: 320, height: 240), 25.0, 5.0)
             }
@@ -1577,7 +1579,8 @@ public enum TranscodePipeline {
                 let (sr, ch, dur): (Int, Int, Double) =
                     switch src {
                     case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
-                        .anoisesrc(_, let r, let c, let d):
+                        .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
+                        .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
                         (r, c, d)
                     default: (44_100, 1, 5.0)
                     }

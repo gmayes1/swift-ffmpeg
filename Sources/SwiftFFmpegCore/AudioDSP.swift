@@ -50,6 +50,33 @@ public enum AudioFilter: Sendable {
     case aclip(minVal: Float, maxVal: Float)
     case adeclick(threshold: Float)
     case bs2b(feed: Float)
+    case acopy
+    case adenorm(level: Float)
+    case aderivative
+    case aintegral
+    case adelay(delayMs: Double)
+    case astats
+    case asubcut(cutoffHz: Double)
+    case asupercut(cutoffHz: Double)
+    case asuperpass(centerHz: Double, q: Double)
+    case asuperstop(centerHz: Double, q: Double)
+    case atilt(slope: Double)
+    case aemphasis(gainDB: Double)
+    case adrc(transfer: Float)
+    case adeclip(threshold: Float)
+    case apsyclip(levelIn: Float)
+    case aphaseshift(shift: Double)
+    case afreqshift(shiftHz: Double)
+    case adecorrelate
+    case aeval(expr: FilterExpr)
+    case apad
+    case atrim
+    case aloop
+    case asetrate
+    case asetpts
+    case asettb
+    case asetnsamples
+    case ashowinfo
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -357,6 +384,99 @@ public enum AudioFilter: Sendable {
                 let feed = Float(max(0.0, min(0.5, Double(kv["feed"] ?? "0.25") ?? 0.25)))
                 filters.append(.bs2b(feed: feed))
 
+            case "acopy":
+                filters.append(.acopy)
+
+            case "adenorm":
+                let lvl = Float(Double(kv["level"] ?? "-351") ?? -351)
+                filters.append(.adenorm(level: Float(pow(10.0, Double(lvl) / 20.0))))
+
+            case "aderivative":
+                filters.append(.aderivative)
+
+            case "aintegral":
+                filters.append(.aintegral)
+
+            case "adelay":
+                let msRaw = kv["delays"] ?? positional.first ?? "10"
+                let firstMs = Double(msRaw.split(separator: "|").first ?? "10") ?? 10.0
+                filters.append(.adelay(delayMs: max(0.0, min(5000.0, firstMs))))
+
+            case "astats":
+                filters.append(.astats)
+
+            case "asubcut":
+                let hz = max(2.0, min(200.0, Double(kv["cutoff"] ?? positional.first ?? "20") ?? 20.0))
+                filters.append(.asubcut(cutoffHz: hz))
+
+            case "asupercut":
+                let hz = max(1000.0, min(22000.0, Double(kv["cutoff"] ?? positional.first ?? "20000") ?? 20000.0))
+                filters.append(.asupercut(cutoffHz: hz))
+
+            case "asuperpass":
+                let hz = max(20.0, min(20000.0, Double(kv["centerf"] ?? "1000") ?? 1000.0))
+                let q = max(0.1, min(10.0, Double(kv["qfactor"] ?? "1.0") ?? 1.0))
+                filters.append(.asuperpass(centerHz: hz, q: q))
+
+            case "asuperstop":
+                let hz = max(20.0, min(20000.0, Double(kv["centerf"] ?? "1000") ?? 1000.0))
+                let q = max(0.1, min(10.0, Double(kv["qfactor"] ?? "1.0") ?? 1.0))
+                filters.append(.asuperstop(centerHz: hz, q: q))
+
+            case "atilt":
+                let slope = max(-1.0, min(1.0, Double(kv["slope"] ?? "0.0") ?? 0.0))
+                filters.append(.atilt(slope: slope))
+
+            case "aemphasis":
+                let mode = (kv["mode"] ?? "reproduction").lowercased()
+                filters.append(.aemphasis(gainDB: mode == "production" ? 6.0 : -6.0))
+
+            case "adrc":
+                let tr = Float(max(0.1, min(4.0, Double(kv["transfer"] ?? "0.8") ?? 0.8)))
+                filters.append(.adrc(transfer: tr))
+
+            case "adeclip":
+                let thr = Float(max(0.5, min(1.0, Double(kv["t"] ?? "0.95") ?? 0.95)))
+                filters.append(.adeclip(threshold: thr))
+
+            case "apsyclip":
+                let lin = Float(max(0.1, min(4.0, Double(kv["level_in"] ?? "1.0") ?? 1.0)))
+                filters.append(.apsyclip(levelIn: lin))
+
+            case "aphaseshift":
+                let sh = max(-1.0, min(1.0, Double(kv["shift"] ?? "0.5") ?? 0.5))
+                filters.append(.aphaseshift(shift: sh))
+
+            case "afreqshift":
+                let hz = max(-10000.0, min(10000.0, Double(kv["shift"] ?? positional.first ?? "0") ?? 0))
+                filters.append(.afreqshift(shiftHz: hz))
+
+            case "adecorrelate":
+                filters.append(.adecorrelate)
+
+            case "aeval":
+                let exprRaw = kv["exprs"] ?? positional.first ?? "val(0)"
+                let normExpr = exprRaw.replacingOccurrences(of: "val(0)", with: "x")
+                let expr = try FilterExpr.parse(normExpr)
+                filters.append(.aeval(expr: expr))
+
+            case "apad":
+                filters.append(.apad)
+            case "atrim":
+                filters.append(.atrim)
+            case "aloop":
+                filters.append(.aloop)
+            case "asetrate":
+                filters.append(.asetrate)
+            case "asetpts":
+                filters.append(.asetpts)
+            case "asettb":
+                filters.append(.asettb)
+            case "asetnsamples":
+                filters.append(.asetnsamples)
+            case "ashowinfo":
+                filters.append(.ashowinfo)
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -429,6 +549,17 @@ public final class AudioDSPProcessor {
         case aclip(minVal: Float, maxVal: Float)
         case adeclick(threshold: Float)
         case bs2b(feed: Float)
+        case adenorm(level: Float)
+        case aderivative(prev: [Float])
+        case aintegral(acc: [Float])
+        case adelay(delaySamples: Int, ring: [Float], writeIdx: Int)
+        case adrc(transfer: Float)
+        case adeclip(threshold: Float)
+        case apsyclip(levelIn: Float)
+        case afreqshift(shiftHz: Double, phase: Double)
+        case adecorrelate(prevRight: Float)
+        case aeval(expr: FilterExpr)
+        case passthrough
     }
 
     private var stages: [Stage] = []
@@ -593,6 +724,57 @@ public final class AudioDSPProcessor {
                 stages.append(.adeclick(threshold: t))
             case .bs2b(let feed):
                 stages.append(.bs2b(feed: feed))
+            case .adenorm(let level):
+                stages.append(.adenorm(level: level))
+            case .aderivative:
+                stages.append(.aderivative(prev: [Float](repeating: 0, count: channels)))
+            case .aintegral:
+                stages.append(.aintegral(acc: [Float](repeating: 0, count: channels)))
+            case .adelay(let ms):
+                let ds = max(1, Int((ms / 1000.0) * Double(sampleRate))) * channels
+                stages.append(.adelay(delaySamples: ds, ring: [Float](repeating: 0, count: ds), writeIdx: 0))
+            case .asubcut(let hz):
+                if let bq = makeBiquad(kind: .highpass, freq: hz, q: 0.707, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case .asupercut(let hz):
+                if let bq = makeBiquad(kind: .lowpass, freq: hz, q: 0.707, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case .asuperpass(let hz, let q):
+                if let bq = makeBiquad(kind: .bandpass, freq: hz, q: q, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case .asuperstop(let hz, let q):
+                if let bq = makeBiquad(kind: .bandreject, freq: hz, q: q, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case .atilt(let slope):
+                if let bq = makeBiquad(kind: .highshelf, freq: 1000, q: 0.707, gainDB: slope * 12.0) {
+                    stages.append(.biquad(bq))
+                }
+            case .aemphasis(let gainDB):
+                if let bq = makeBiquad(kind: .highshelf, freq: 2122, q: 0.707, gainDB: gainDB) {
+                    stages.append(.biquad(bq))
+                }
+            case .aphaseshift:
+                if let bq = makeBiquad(kind: .allpass, freq: 1000, q: 0.707, gainDB: 0) {
+                    stages.append(.biquad(bq))
+                }
+            case .adrc(let tr):
+                stages.append(.adrc(transfer: tr))
+            case .adeclip(let thr):
+                stages.append(.adeclip(threshold: thr))
+            case .apsyclip(let lin):
+                stages.append(.apsyclip(levelIn: lin))
+            case .afreqshift(let hz):
+                stages.append(.afreqshift(shiftHz: hz, phase: 0))
+            case .adecorrelate:
+                stages.append(.adecorrelate(prevRight: 0))
+            case .aeval(let expr):
+                stages.append(.aeval(expr: expr))
+            case .acopy, .astats, .apad, .atrim, .aloop, .asetrate, .asetpts, .asettb, .asetnsamples, .ashowinfo:
+                stages.append(.passthrough)
             }
         }
     }
@@ -1103,6 +1285,98 @@ public final class AudioDSPProcessor {
                         samples[base + 1] = max(-1.0, min(1.0, r * (1.0 - feed) + l * feed))
                     }
                 }
+
+            case .adenorm(let level):
+                let tiny = max(1e-18, level)
+                for i in samples.indices {
+                    samples[i] += (i & 1) == 0 ? tiny : -tiny
+                }
+
+            case .aderivative(var prev):
+                for f in 0..<inputFrames {
+                    for c in 0..<channels {
+                        let i = f * channels + c
+                        let cur = samples[i]
+                        samples[i] = max(-1.0, min(1.0, cur - prev[c]))
+                        prev[c] = cur
+                    }
+                }
+                stages[idx] = .aderivative(prev: prev)
+
+            case .aintegral(var acc):
+                for f in 0..<inputFrames {
+                    for c in 0..<channels {
+                        let i = f * channels + c
+                        acc[c] = max(-1.0, min(1.0, acc[c] * 0.999 + samples[i]))
+                        samples[i] = acc[c]
+                    }
+                }
+                stages[idx] = .aintegral(acc: acc)
+
+            case .adelay(let delaySamples, var ring, var writeIdx):
+                if delaySamples > 0 {
+                    for i in samples.indices {
+                        let delayed = ring[writeIdx]
+                        ring[writeIdx] = samples[i]
+                        samples[i] = delayed
+                        writeIdx = (writeIdx + 1) % delaySamples
+                    }
+                }
+                stages[idx] = .adelay(delaySamples: delaySamples, ring: ring, writeIdx: writeIdx)
+
+            case .adrc(let transfer):
+                for i in samples.indices {
+                    let s = samples[i]
+                    let sign: Float = s < 0 ? -1.0 : 1.0
+                    samples[i] = sign * powf(abs(s), transfer)
+                }
+
+            case .adeclip(let thr):
+                if samples.count >= 3 {
+                    for i in 1..<(samples.count - 1) where abs(samples[i]) >= thr {
+                        samples[i] = 0.5 * (samples[i - 1] + samples[i + 1])
+                    }
+                }
+
+            case .apsyclip(let lin):
+                for i in samples.indices {
+                    samples[i] = tanhf(samples[i] * lin)
+                }
+
+            case .afreqshift(let hz, var phase):
+                let step = 2.0 * .pi * hz / Double(max(1, sampleRate))
+                for f in 0..<inputFrames {
+                    let carrier = Float(cos(phase))
+                    for c in 0..<channels {
+                        samples[f * channels + c] *= carrier
+                    }
+                    phase += step
+                }
+                stages[idx] = .afreqshift(shiftHz: hz, phase: phase)
+
+            case .adecorrelate(var prevRight):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let rIdx = f * channels + 1
+                        let cur = samples[rIdx]
+                        samples[rIdx] = 0.5 * (cur - prevRight)
+                        prevRight = cur
+                    }
+                }
+                stages[idx] = .adecorrelate(prevRight: prevRight)
+
+            case .aeval(let expr):
+                for f in 0..<inputFrames {
+                    let t = Double(processedFrames + f) / Double(max(1, sampleRate))
+                    for c in 0..<channels {
+                        let i = f * channels + c
+                        let ctx = FilterExpr.Context(variables: ["x": Double(samples[i]), "t": t])
+                        samples[i] = Float(max(-1.0, min(1.0, expr.evaluate(in: ctx))))
+                    }
+                }
+
+            case .passthrough:
+                break
             }
         }
 

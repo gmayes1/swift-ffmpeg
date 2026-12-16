@@ -1220,7 +1220,8 @@ public enum FilterComplexPipeline {
                 .testsrc2(let dims, let fps, let dur),
                 .smptebars(let dims, let fps, let dur),
                 .rgbtestsrc(let dims, let fps, let dur),
-                .color(_, let dims, let fps, let dur):
+                .color(_, let dims, let fps, let dur),
+                .pattern(_, let dims, let fps, let dur):
                 let actualDur = input.durationSeconds ?? dur
                 let loopedDur =
                     (input.streamLoop ?? 0) > 0 ? actualDur * Double((input.streamLoop ?? 0) + 1) : actualDur
