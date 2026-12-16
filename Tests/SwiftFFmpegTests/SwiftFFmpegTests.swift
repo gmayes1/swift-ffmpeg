@@ -1,33 +1,36 @@
-import Accelerate
 import AVFoundation
+import Accelerate
 import CoreMedia
 import CoreVideo
 import Foundation
 import System
 import Testing
+
 @testable import SwiftFFmpegCore
 
 @Suite("CLI & Capabilities")
 struct CLICapabilitiesTests {
-    @Test("Introspection flags parse and render non-empty output", arguments: [
-        (["swift-ffmpeg", "-version"], "SwiftFFmpeg"),
-        (["swift-ffmpeg", "-formats"], "File formats:"),
-        (["swift-ffmpeg", "-demuxers"], "D "),
-        (["swift-ffmpeg", "-muxers"], " E "),
-        (["swift-ffmpeg", "-codecs"], "Codecs:"),
-        (["swift-ffmpeg", "-filters"], "Filters:"),
-        (["swift-ffmpeg", "-pix_fmts"], "Pixel formats:"),
-        (["swift-ffmpeg", "-sample_fmts"], "name   depth"),
-        (["swift-ffmpeg", "-protocols"], "Supported file protocols:"),
-        (["ffprobe", "-version"], "ffprobe version"),
-    ])
+    @Test(
+        "Introspection flags parse and render non-empty output",
+        arguments: [
+            (["swift-ffmpeg", "-version"], "SwiftFFmpeg"),
+            (["swift-ffmpeg", "-formats"], "File formats:"),
+            (["swift-ffmpeg", "-demuxers"], "D "),
+            (["swift-ffmpeg", "-muxers"], " E "),
+            (["swift-ffmpeg", "-codecs"], "Codecs:"),
+            (["swift-ffmpeg", "-filters"], "Filters:"),
+            (["swift-ffmpeg", "-pix_fmts"], "Pixel formats:"),
+            (["swift-ffmpeg", "-sample_fmts"], "name   depth"),
+            (["swift-ffmpeg", "-protocols"], "Supported file protocols:"),
+            (["ffprobe", "-version"], "ffprobe version"),
+        ])
     func introspectionFlags(argv: [String], expected: String) throws {
         let cmd = try CLIParser.parse(arguments: argv)
         let output: String
         switch cmd {
-        case let .version(tool): output = Capabilities.renderVersion(toolName: tool)
-        case let .formats(d, m): output = Capabilities.renderFormats(demuxersOnly: d, muxersOnly: m)
-        case let .codecs(d, e): output = Capabilities.renderCodecs(decodersOnly: d, encodersOnly: e)
+        case .version(let tool): output = Capabilities.renderVersion(toolName: tool)
+        case .formats(let d, let m): output = Capabilities.renderFormats(demuxersOnly: d, muxersOnly: m)
+        case .codecs(let d, let e): output = Capabilities.renderCodecs(decodersOnly: d, encodersOnly: e)
         case .filters: output = Capabilities.renderFilters()
         case .pixelFormats: output = Capabilities.renderPixelFormats()
         case .sampleFormats: output = Capabilities.renderSampleFormats()
@@ -67,7 +70,7 @@ struct CLICapabilitiesTests {
             "output.mp4",
         ])
 
-        guard case let .transcode(job) = cmd else {
+        guard case .transcode(let job) = cmd else {
             Issue.record("Expected .transcode")
             return
         }
@@ -98,7 +101,7 @@ struct CLICapabilitiesTests {
             "ffprobe", "-v", "quiet", "-print_format", "compact",
             "-show_streams", "-select_streams", "v:0", "sample.mp4",
         ])
-        guard case let .probe(opts) = cmd else {
+        guard case .probe(let opts) = cmd else {
             Issue.record("Expected .probe")
             return
         }
@@ -120,7 +123,7 @@ struct CLICapabilitiesTests {
             "-c:s", "webvtt",
             "out.mkv",
         ])
-        guard case let .transcode(job) = cmd else {
+        guard case .transcode(let job) = cmd else {
             Issue.record("Expected .transcode")
             return
         }
@@ -136,7 +139,7 @@ struct CLICapabilitiesTests {
             "-of", "default=noprint_wrappers=1:nokey=1",
             "movie.mp4",
         ])
-        guard case let .probe(probeOpts) = probeCmd else {
+        guard case .probe(let probeOpts) = probeCmd else {
             Issue.record("Expected .probe")
             return
         }
@@ -147,7 +150,7 @@ struct CLICapabilitiesTests {
         #expect(probeOpts.showEntries["format"] == ["duration"])
 
         let playCmd = try CLIParser.parse(arguments: ["ffplay", "-nodisp", "tone.wav"])
-        guard case let .play(playPath, _) = playCmd else {
+        guard case .play(let playPath, _) = playCmd else {
             Issue.record("Expected .play")
             return
         }
@@ -220,32 +223,48 @@ struct RawPixelPipelineTests {
             rgba[i * 4 + 3] = 255
         }
 
-        var rgb24 = [UInt8](repeating: 0, count: RawPixelFormat.rgb24.frameByteCount(width: 4, height: 4))
-        try RawPixelPipeline.convertFrame(src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &rgb24, dstFormat: .rgb24, dstDims: dims)
+        var rgb24 = [UInt8](
+            repeating: 0, count: RawPixelFormat.rgb24.frameByteCount(width: 4, height: 4))
+        try RawPixelPipeline.convertFrame(
+            src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &rgb24, dstFormat: .rgb24, dstDims: dims
+        )
         #expect(rgb24[0] == rgba[0] && rgb24[1] == rgba[1] && rgb24[2] == rgba[2])
 
         var bgr24 = [UInt8](repeating: 0, count: rgb24.count)
-        try RawPixelPipeline.convertFrame(src: rgb24.span, srcFormat: .rgb24, srcDims: dims, dst: &bgr24, dstFormat: .bgr24, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: rgb24.span, srcFormat: .rgb24, srcDims: dims, dst: &bgr24, dstFormat: .bgr24,
+            dstDims: dims)
         #expect(bgr24[0] == rgba[2] && bgr24[1] == rgba[1] && bgr24[2] == rgba[0])
 
         var roundTrip = [UInt8](repeating: 0, count: rgba.count)
-        try RawPixelPipeline.convertFrame(src: bgr24.span, srcFormat: .bgr24, srcDims: dims, dst: &roundTrip, dstFormat: .rgba, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: bgr24.span, srcFormat: .bgr24, srcDims: dims, dst: &roundTrip, dstFormat: .rgba,
+            dstDims: dims)
         #expect(roundTrip == rgba)
 
-        var yuv = [UInt8](repeating: 0, count: RawPixelFormat.yuv420p.frameByteCount(width: 4, height: 4))
-        try RawPixelPipeline.convertFrame(src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &yuv, dstFormat: .yuv420p, dstDims: dims)
+        var yuv = [UInt8](
+            repeating: 0, count: RawPixelFormat.yuv420p.frameByteCount(width: 4, height: 4))
+        try RawPixelPipeline.convertFrame(
+            src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &yuv, dstFormat: .yuv420p, dstDims: dims
+        )
         var yuvBack = [UInt8](repeating: 0, count: rgba.count)
-        try RawPixelPipeline.convertFrame(src: yuv.span, srcFormat: .yuv420p, srcDims: dims, dst: &yuvBack, dstFormat: .rgba, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: yuv.span, srcFormat: .yuv420p, srcDims: dims, dst: &yuvBack, dstFormat: .rgba,
+            dstDims: dims)
         #expect(yuvBack[3] == 255)
 
         var nv12 = [UInt8](repeating: 0, count: RawPixelFormat.nv12.frameByteCount(width: 4, height: 4))
-        try RawPixelPipeline.convertFrame(src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &nv12, dstFormat: .nv12, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &nv12, dstFormat: .nv12, dstDims: dims)
         var nv12Back = [UInt8](repeating: 0, count: rgba.count)
-        try RawPixelPipeline.convertFrame(src: nv12.span, srcFormat: .nv12, srcDims: dims, dst: &nv12Back, dstFormat: .rgba, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: nv12.span, srcFormat: .nv12, srcDims: dims, dst: &nv12Back, dstFormat: .rgba,
+            dstDims: dims)
         #expect(nv12Back[3] == 255)
 
         var gray = [UInt8](repeating: 0, count: RawPixelFormat.gray.frameByteCount(width: 4, height: 4))
-        try RawPixelPipeline.convertFrame(src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &gray, dstFormat: .gray, dstDims: dims)
+        try RawPixelPipeline.convertFrame(
+            src: rgba.span, srcFormat: .rgba, srcDims: dims, dst: &gray, dstFormat: .gray, dstDims: dims)
         #expect(gray.count == 16)
     }
 
@@ -266,7 +285,9 @@ struct RawPixelPipelineTests {
         }
         try Data(bytes).write(to: inputURL)
 
-        var job = TranscodeJob(inputPath: inputURL.path(percentEncoded: false), outputPath: swiftOut.path(percentEncoded: false))
+        var job = TranscodeJob(
+            inputPath: inputURL.path(percentEncoded: false),
+            outputPath: swiftOut.path(percentEncoded: false))
         job.inputFormat = "rawvideo"
         job.inputPixelFormat = .rgba
         job.outputFormat = "rawvideo"
@@ -274,11 +295,13 @@ struct RawPixelPipelineTests {
         job.overwriteExisting = true
         try RawPixelPipeline.runRawVideo(job: job)
 
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
-            "-s", "64x48", "-i", inputURL.path(percentEncoded: false),
-            "-pix_fmt", "bgra", "-f", "rawvideo", refOut.path(percentEncoded: false),
-        ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
+                "-s", "64x48", "-i", inputURL.path(percentEncoded: false),
+                "-pix_fmt", "bgra", "-f", "rawvideo", refOut.path(percentEncoded: false),
+            ])
 
         let actualData = try Data(contentsOf: swiftOut)
         let refData = try Data(contentsOf: refOut)
@@ -288,7 +311,8 @@ struct RawPixelPipelineTests {
 
 @Suite("MediaProbe, Remux, Audio, and Video Transcode")
 struct MediaPipelineTests {
-    @Test("VideoFilterGraph parses chains and performs pixel-accurate vImage filters and PNG/JPEG export")
+    @Test(
+        "VideoFilterGraph parses chains and performs pixel-accurate vImage filters and PNG/JPEG export")
     func videoFilterCropFlipScaleBlurEq() throws {
         let filters = try VideoFilter.parseChain("crop=2:2:1:0,hflip")
         let processor = VideoFilterProcessor(filters: filters)
@@ -323,7 +347,9 @@ struct MediaPipelineTests {
         }
 
         // Verify scale, transpose, eq, gblur, boxblur, and PNG/JPEG export all run cleanly
-        let fullChain = try VideoFilter.parseChain("scale=16:8,transpose=1,eq=brightness=0.05:contrast=1.1:saturation=0.9,gblur=sigma=1.0,boxblur=2")
+        let fullChain = try VideoFilter.parseChain(
+            "scale=16:8,transpose=1,eq=brightness=0.05:contrast=1.1:saturation=0.9,gblur=sigma=1.0,boxblur=2"
+        )
         let fullProcessor = VideoFilterProcessor(filters: fullChain)
         let (outW, outH, pngData, jpgData) = try dstPB.withUnsafeBuffer { buf in
             let outPB = fullProcessor.processBGRA(buf)
@@ -354,13 +380,15 @@ struct MediaPipelineTests {
         let rawOut = tempDir.appending(component: "decoded.rgba")
 
         // Generate 1s 128x96 H.264 + AAC MP4 fixture via FFmpeg
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error",
-            "-f", "lavfi", "-i", "testsrc=size=128x96:rate=30:duration=1",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-            mp4Out.path(percentEncoded: false),
-        ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc=size=128x96:rate=30:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                mp4Out.path(percentEncoded: false),
+            ])
 
         // 1. MediaProbe inspects H.264 + AAC MP4 (JSON & compact)
         let probe = try await MediaProbe.inspect(path: mp4Out.path(percentEncoded: false))
@@ -374,12 +402,15 @@ struct MediaPipelineTests {
         #expect(compact.contains("codec_name=h264"))
 
         // 2. Remux MP4 -> MOV and verify overwrite protection
-        try await RemuxPipeline.remux(input: mp4Out.path(percentEncoded: false), output: movRemux.path(percentEncoded: false))
+        try await RemuxPipeline.remux(
+            input: mp4Out.path(percentEncoded: false), output: movRemux.path(percentEncoded: false))
         let remuxProbe = try await MediaProbe.inspect(path: movRemux.path(percentEncoded: false))
         #expect(remuxProbe.format?.nb_streams == 2)
 
         await #expect(throws: FFmpegError.self) {
-            try await RemuxPipeline.remux(input: mp4Out.path(percentEncoded: false), output: movRemux.path(percentEncoded: false), overwrite: nil)
+            try await RemuxPipeline.remux(
+                input: mp4Out.path(percentEncoded: false), output: movRemux.path(percentEncoded: false),
+                overwrite: nil)
         }
 
         // 3. Stream selection (-an) and Trimmed passthrough via AVAssetReader.outputProvider + AVAssetWriter.inputReceiver
@@ -403,15 +434,21 @@ struct MediaPipelineTests {
         #expect(trimmedDur > 0.15 && trimmedDur < 0.7)
 
         // 4. Hardware VideoToolbox decode/encode and IOSurface-backed AVAssetReader frame decode
-        await withKnownIssue("VideoToolbox/IOSurface XPC services are unavailable inside the sandbox", isIntermittent: true) {
-            var pngJob = TranscodeJob(inputPath: mp4Out.path(percentEncoded: false), outputPath: pngOut.path(percentEncoded: false))
+        await withKnownIssue(
+            "VideoToolbox/IOSurface XPC services are unavailable inside the sandbox", isIntermittent: true
+        ) {
+            var pngJob = TranscodeJob(
+                inputPath: mp4Out.path(percentEncoded: false),
+                outputPath: pngOut.path(percentEncoded: false))
             pngJob.videoFilterGraph = "scale=64:48,hflip,eq=contrast=1.1"
             pngJob.maxVideoFrames = 1
             try await TranscodePipeline.run(job: pngJob)
             let pngData = try Data(contentsOf: pngOut)
             #expect(pngData.starts(with: [0x89, 0x50, 0x4E, 0x47]))
 
-            var rawOutJob = TranscodeJob(inputPath: mp4Out.path(percentEncoded: false), outputPath: rawOut.path(percentEncoded: false))
+            var rawOutJob = TranscodeJob(
+                inputPath: mp4Out.path(percentEncoded: false),
+                outputPath: rawOut.path(percentEncoded: false))
             rawOutJob.outputFormat = "rawvideo"
             rawOutJob.outputPixelFormat = .rgba
             rawOutJob.videoFilterGraph = "scale=64:48,vflip"
@@ -422,7 +459,9 @@ struct MediaPipelineTests {
             #expect(decodedRaw.count == expectedRawBytes)
 
             let filteredMP4 = tempDir.appending(component: "filtered.mp4")
-            var vtJob = TranscodeJob(inputPath: mp4Out.path(percentEncoded: false), outputPath: filteredMP4.path(percentEncoded: false))
+            var vtJob = TranscodeJob(
+                inputPath: mp4Out.path(percentEncoded: false),
+                outputPath: filteredMP4.path(percentEncoded: false))
             vtJob.videoFilterGraph = "scale=64:48,hflip"
             vtJob.videoCodec = "h264"
             vtJob.audioCodec = "aac"
@@ -432,23 +471,28 @@ struct MediaPipelineTests {
         }
     }
 
-    @Test("Lossless audio decoding matches FFmpeg s16le byte-for-byte", arguments: [
-        ("wav", nil as String?),
-        ("aiff", nil as String?),
-        ("m4a", "alac"),
-        ("flac", "flac"),
-        ("mov", "pcm_s16le"),
-    ])
+    @Test(
+        "Lossless audio decoding matches FFmpeg s16le byte-for-byte",
+        arguments: [
+            ("wav", nil as String?),
+            ("aiff", nil as String?),
+            ("m4a", "alac"),
+            ("flac", "flac"),
+            ("mov", "pcm_s16le"),
+        ])
     func losslessAudioParity(ext: String, codec: String?) async throws {
         guard let ffmpeg = TestFixtures.findFFmpeg() else { return }
         let tempDir = try TestFixtures.makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let wavURL = tempDir.appending(component: "tone.wav")
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.3",
-            "-ac", "2", wavURL.path(percentEncoded: false),
-        ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.3",
+                "-ac", "2", wavURL.path(percentEncoded: false),
+            ])
 
         let sourceURL = ext == "wav" ? wavURL : tempDir.appending(component: "tone.\(ext)")
         if ext != "wav" {
@@ -461,16 +505,20 @@ struct MediaPipelineTests {
         let swiftPCM = tempDir.appending(component: "swift.pcm")
         let refPCM = tempDir.appending(component: "ref.pcm")
 
-        var job = TranscodeJob(inputPath: sourceURL.path(percentEncoded: false), outputPath: swiftPCM.path(percentEncoded: false))
+        var job = TranscodeJob(
+            inputPath: sourceURL.path(percentEncoded: false),
+            outputPath: swiftPCM.path(percentEncoded: false))
         job.maps = ["0:a:0"]
         job.outputFormat = "s16le"
         job.overwriteExisting = true
         try await AudioPipeline.decodeToRawPCM(job: job)
 
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error", "-i", sourceURL.path(percentEncoded: false),
-            "-map", "0:a:0", "-f", "s16le", refPCM.path(percentEncoded: false),
-        ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error", "-i", sourceURL.path(percentEncoded: false),
+                "-map", "0:a:0", "-f", "s16le", refPCM.path(percentEncoded: false),
+            ])
 
         let actual = try Data(contentsOf: swiftPCM)
         let expected = try Data(contentsOf: refPCM)
@@ -485,14 +533,23 @@ struct MediaPipelineTests {
 
         let wavURL = tempDir.appending(component: "tone.wav")
         let aacURL = tempDir.appending(component: "tone.m4a")
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5",
-            "-ac", "2", wavURL.path(percentEncoded: false),
-        ])
-        try TestFixtures.runProcess(ffmpeg, args: ["-y", "-v", "error", "-i", wavURL.path(percentEncoded: false), "-c:a", "aac", aacURL.path(percentEncoded: false)])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.5",
+                "-ac", "2", wavURL.path(percentEncoded: false),
+            ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error", "-i", wavURL.path(percentEncoded: false), "-c:a", "aac",
+                aacURL.path(percentEncoded: false),
+            ])
 
         let aacPCM = tempDir.appending(component: "aac.pcm")
-        var aacJob = TranscodeJob(inputPath: aacURL.path(percentEncoded: false), outputPath: aacPCM.path(percentEncoded: false))
+        var aacJob = TranscodeJob(
+            inputPath: aacURL.path(percentEncoded: false), outputPath: aacPCM.path(percentEncoded: false))
         aacJob.maps = ["0:a:0"]
         aacJob.outputFormat = "s16le"
         aacJob.overwriteExisting = true
@@ -500,7 +557,9 @@ struct MediaPipelineTests {
         #expect(try Data(contentsOf: aacPCM).count > 40_000)
 
         let resampledF32 = tempDir.appending(component: "resampled.f32")
-        var resampleJob = TranscodeJob(inputPath: wavURL.path(percentEncoded: false), outputPath: resampledF32.path(percentEncoded: false))
+        var resampleJob = TranscodeJob(
+            inputPath: wavURL.path(percentEncoded: false),
+            outputPath: resampledF32.path(percentEncoded: false))
         resampleJob.outputFormat = "f32le"
         resampleJob.sampleRate = 24_000
         resampleJob.channels = 1
@@ -511,7 +570,8 @@ struct MediaPipelineTests {
         #expect((47_500...48_100).contains(f32Data.count))
 
         let outAAC = tempDir.appending(component: "transcoded_aac.m4a")
-        var aacEncodeJob = TranscodeJob(inputPath: wavURL.path(percentEncoded: false), outputPath: outAAC.path(percentEncoded: false))
+        var aacEncodeJob = TranscodeJob(
+            inputPath: wavURL.path(percentEncoded: false), outputPath: outAAC.path(percentEncoded: false))
         aacEncodeJob.audioCodec = "aac"
         aacEncodeJob.audioBitrate = 128_000
         try await TranscodePipeline.run(job: aacEncodeJob)
@@ -519,7 +579,9 @@ struct MediaPipelineTests {
         #expect(aacOutProbe.streams?.first?.codec_name == "aac")
 
         let outALAC = tempDir.appending(component: "transcoded_alac.m4a")
-        var alacEncodeJob = TranscodeJob(inputPath: wavURL.path(percentEncoded: false), outputPath: outALAC.path(percentEncoded: false))
+        var alacEncodeJob = TranscodeJob(
+            inputPath: wavURL.path(percentEncoded: false), outputPath: outALAC.path(percentEncoded: false)
+        )
         alacEncodeJob.audioCodec = "alac"
         try await TranscodePipeline.run(job: alacEncodeJob)
         let alacOutProbe = try await MediaProbe.inspect(path: outALAC.path(percentEncoded: false))
@@ -535,7 +597,8 @@ struct SyntheticAndDSPTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let rawOut = tempDir.appending(component: "testsrc.rgba")
-        var rawJob = TranscodeJob(inputPath: "testsrc=s=32x24:r=10:d=0.3", outputPath: rawOut.path(percentEncoded: false))
+        var rawJob = TranscodeJob(
+            inputPath: "testsrc=s=32x24:r=10:d=0.3", outputPath: rawOut.path(percentEncoded: false))
         rawJob.inputFormat = "lavfi"
         rawJob.outputFormat = "rawvideo"
         rawJob.outputPixelFormat = .rgba
@@ -544,7 +607,8 @@ struct SyntheticAndDSPTests {
         #expect(try Data(contentsOf: rawOut).count == 32 * 24 * 4 * 3)
 
         let ppmOut = tempDir.appending(component: "color.ppm")
-        var ppmJob = TranscodeJob(inputPath: "color=c=red:s=16x16:r=10:d=0.1", outputPath: ppmOut.path(percentEncoded: false))
+        var ppmJob = TranscodeJob(
+            inputPath: "color=c=red:s=16x16:r=10:d=0.1", outputPath: ppmOut.path(percentEncoded: false))
         ppmJob.inputFormat = "lavfi"
         ppmJob.videoFilterGraph = "negate,pad=24:20:4:2"
         ppmJob.overwriteExisting = true
@@ -554,7 +618,8 @@ struct SyntheticAndDSPTests {
         #expect(ppmProbe.streams?.first?.height == 20)
 
         let gifOut = tempDir.appending(component: "rgbtest.gif")
-        var gifJob = TranscodeJob(inputPath: "rgbtestsrc=s=32x24:r=10:d=0.3", outputPath: gifOut.path(percentEncoded: false))
+        var gifJob = TranscodeJob(
+            inputPath: "rgbtestsrc=s=32x24:r=10:d=0.3", outputPath: gifOut.path(percentEncoded: false))
         gifJob.inputFormat = "lavfi"
         gifJob.overwriteExisting = true
         try await TranscodePipeline.run(job: gifJob)
@@ -564,11 +629,13 @@ struct SyntheticAndDSPTests {
         #expect(decodedFrames.count == 3)
     }
 
-    @Test("lavfi audio sources generate s16le, WAV, and M4A", arguments: [
-        "sine=f=440:r=48000:c=2:d=0.2",
-        "anullsrc=r=44100:cl=stereo:d=0.1",
-        "anoisesrc=a=0.1:r=22050:c=1:d=0.1",
-    ])
+    @Test(
+        "lavfi audio sources generate s16le, WAV, and M4A",
+        arguments: [
+            "sine=f=440:r=48000:c=2:d=0.2",
+            "anullsrc=r=44100:cl=stereo:d=0.1",
+            "anoisesrc=a=0.1:r=22050:c=1:d=0.1",
+        ])
     func lavfiAudioGeneration(spec: String) async throws {
         let tempDir = try TestFixtures.makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -585,7 +652,9 @@ struct SyntheticAndDSPTests {
 
     @Test("Extended VideoFilterGraph filters execute cleanly and export PPM/PGM/PAM/BMP")
     func extendedVideoFiltersAndExport() throws {
-        let chain = try VideoFilter.parseChain("pad=32:24:4:4:blue,drawbox=x=2:y=2:w=8:h=8:color=red,rotate=90,hue=s=1.2,unsharp=5:5:0.8,negate,fade=t=in:st=0:d=1,yadif,setpts=PTS-STARTPTS")
+        let chain = try VideoFilter.parseChain(
+            "pad=32:24:4:4:blue,drawbox=x=2:y=2:w=8:h=8:color=red,rotate=90,hue=s=1.2,unsharp=5:5:0.8,negate,fade=t=in:st=0:d=1,yadif,setpts=PTS-STARTPTS"
+        )
         let processor = VideoFilterProcessor(filters: chain)
         let pb = try MediaWriterConfig.buildMutablePixelBuffer(width: 16, height: 12)
         let (outWidth, outHeight, encodedList) = try pb.withUnsafeBuffer { raw in
@@ -602,11 +671,15 @@ struct SyntheticAndDSPTests {
         }
     }
 
-    @Test("AudioDSP filters process highpass, lowpass, bandpass, equalizer, atempo, loudnorm, and silencedetect")
+    @Test(
+        "AudioDSP filters process highpass, lowpass, bandpass, equalizer, atempo, loudnorm, and silencedetect"
+    )
     func audioDSPFilters() throws {
-        let filters = try AudioFilter.parseChain("highpass=f=120,lowpass=f=4000,bandpass=f=1000:q=1.2,equalizer=f=500:g=3,afade=t=in:st=0:d=0.05,atempo=1.5,loudnorm=I=-16,silencedetect=n=-30dB:d=0.1")
+        let filters = try AudioFilter.parseChain(
+            "highpass=f=120,lowpass=f=4000,bandpass=f=1000:q=1.2,equalizer=f=500:g=3,afade=t=in:st=0:d=0.05,atempo=1.5,loudnorm=I=-16,silencedetect=n=-30dB:d=0.1"
+        )
         let dsp = AudioDSPProcessor(filters: filters, sampleRate: 48_000, channels: 2)
-        var samples = [Float](repeating: 0, count: 48_000 / 2 * 2) // 0.5s stereo
+        var samples = [Float](repeating: 0, count: 48_000 / 2 * 2)  // 0.5s stereo
         for f in 0..<(samples.count / 2) {
             let v = sinf(2.0 * .pi * 440.0 * Float(f) / 48_000.0) * 0.25
             samples[f * 2] = v
@@ -614,7 +687,7 @@ struct SyntheticAndDSPTests {
         }
         dsp.process(&samples)
         #expect(!samples.isEmpty)
-        #expect(samples.count < 48_000) // atempo=1.5 shortened buffer
+        #expect(samples.count < 48_000)  // atempo=1.5 shortened buffer
     }
 
     @Test("FilterComplex supports overlay, hstack, vstack, concat, and amix")
@@ -623,7 +696,8 @@ struct SyntheticAndDSPTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let hstackOut = tempDir.appending(component: "hstack.png")
-        var hstackJob = TranscodeJob(inputPath: "color=c=red:s=20x10:r=5:d=0.2", outputPath: hstackOut.path(percentEncoded: false))
+        var hstackJob = TranscodeJob(
+            inputPath: "color=c=red:s=20x10:r=5:d=0.2", outputPath: hstackOut.path(percentEncoded: false))
         hstackJob.inputs = [
             InputSpec(path: "color=c=red:s=20x10:r=5:d=0.2", format: "lavfi"),
             InputSpec(path: "color=c=blue:s=20x10:r=5:d=0.2", format: "lavfi"),
@@ -659,7 +733,8 @@ struct SyntheticAndDSPTests {
         #expect(try ImageFormatPipeline.decodeImageFramesBGRA(url: concatOut).count == 2)
 
         let amixOut = tempDir.appending(component: "amix.wav")
-        var amixJob = TranscodeJob(inputPath: "sine=f=440:r=44100:c=1:d=0.2", outputPath: amixOut.path(percentEncoded: false))
+        var amixJob = TranscodeJob(
+            inputPath: "sine=f=440:r=44100:c=1:d=0.2", outputPath: amixOut.path(percentEncoded: false))
         amixJob.inputs = [
             InputSpec(path: "sine=f=440:r=44100:c=1:d=0.2", format: "lavfi"),
             InputSpec(path: "sine=f=660:r=44100:c=1:d=0.2", format: "lavfi"),
@@ -681,7 +756,9 @@ struct ContainerAndSubtitleTests {
 
         for idx in 1...3 {
             let png = tempDir.appending(component: String(format: "frame_%03d.png", idx))
-            var job = TranscodeJob(inputPath: "color=c=\(idx == 2 ? "green" : "red"):s=16x16:r=10:d=0.1", outputPath: png.path(percentEncoded: false))
+            var job = TranscodeJob(
+                inputPath: "color=c=\(idx == 2 ? "green" : "red"):s=16x16:r=10:d=0.1",
+                outputPath: png.path(percentEncoded: false))
             job.inputFormat = "lavfi"
             job.overwriteExisting = true
             try await TranscodePipeline.run(job: job)
@@ -708,21 +785,23 @@ struct ContainerAndSubtitleTests {
         let vttURL = tempDir.appending(component: "captions.vtt")
         let assURL = tempDir.appending(component: "captions.ass")
         let srtSample = """
-        1
-        00:00:00,500 --> 00:00:02,000
-        Hello SwiftFFmpeg
+            1
+            00:00:00,500 --> 00:00:02,000
+            Hello SwiftFFmpeg
 
-        2
-        00:00:02,500 --> 00:00:04,000
-        Second line
-        """
+            2
+            00:00:02,500 --> 00:00:04,000
+            Second line
+            """
         try Data(srtSample.utf8).write(to: srtURL)
 
-        var toVTT = TranscodeJob(inputPath: srtURL.path(percentEncoded: false), outputPath: vttURL.path(percentEncoded: false))
+        var toVTT = TranscodeJob(
+            inputPath: srtURL.path(percentEncoded: false), outputPath: vttURL.path(percentEncoded: false))
         toVTT.overwriteExisting = true
         try await TranscodePipeline.run(job: toVTT)
 
-        var toASS = TranscodeJob(inputPath: vttURL.path(percentEncoded: false), outputPath: assURL.path(percentEncoded: false))
+        var toASS = TranscodeJob(
+            inputPath: vttURL.path(percentEncoded: false), outputPath: assURL.path(percentEncoded: false))
         toASS.overwriteExisting = true
         try await TranscodePipeline.run(job: toASS)
 
@@ -735,7 +814,8 @@ struct ContainerAndSubtitleTests {
         #expect(parsed[0].text == "Hello SwiftFFmpeg")
     }
 
-    @Test("MatroskaContainer muxes, parses, probes, and validates against ffprobe; MpegTS + HLS valid")
+    @Test(
+        "MatroskaContainer muxes, parses, probes, and validates against ffprobe; MpegTS + HLS valid")
     func matroskaMpegTSAndHLS() async throws {
         let tempDir = try TestFixtures.makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -749,11 +829,13 @@ struct ContainerAndSubtitleTests {
                 MatroskaContainer.TrackInfo(
                     trackNumber: 1, trackType: 2, codecID: "A_PCM/INT/LIT",
                     codecPrivate: Data(), width: nil, height: nil, sampleRate: 48_000, channels: 2
-                ),
+                )
             ],
             packets: [
-                MatroskaContainer.Packet(trackNumber: 1, ptsMillis: 0, isKeyframe: true, payload: Data([1, 2, 3, 4])),
-                MatroskaContainer.Packet(trackNumber: 1, ptsMillis: 20, isKeyframe: true, payload: Data([5, 6, 7, 8])),
+                MatroskaContainer.Packet(
+                    trackNumber: 1, ptsMillis: 0, isKeyframe: true, payload: Data([1, 2, 3, 4])),
+                MatroskaContainer.Packet(
+                    trackNumber: 1, ptsMillis: 20, isKeyframe: true, payload: Data([5, 6, 7, 8])),
             ]
         )
         try unitData.write(to: mkvUnitURL)
@@ -761,32 +843,39 @@ struct ContainerAndSubtitleTests {
         #expect(parsed.docType == "matroska")
         #expect(parsed.tracks.count == 1)
         #expect(parsed.packets.count == 2)
-        let mkvUnitProbe = try MatroskaContainer.probe(url: mkvUnitURL, displayPath: mkvUnitURL.path(percentEncoded: false))
+        let mkvUnitProbe = try MatroskaContainer.probe(
+            url: mkvUnitURL, displayPath: mkvUnitURL.path(percentEncoded: false))
         #expect(mkvUnitProbe.format?.format_name == "matroska,webm")
 
         guard let ffmpeg = TestFixtures.findFFmpeg() else { return }
         let mp4URL = tempDir.appending(component: "av.mp4")
-        try TestFixtures.runProcess(ffmpeg, args: [
-            "-y", "-v", "error",
-            "-f", "lavfi", "-i", "testsrc=size=128x96:rate=25:duration=1",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-            mp4URL.path(percentEncoded: false),
-        ])
+        try TestFixtures.runProcess(
+            ffmpeg,
+            args: [
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc=size=128x96:rate=25:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                mp4URL.path(percentEncoded: false),
+            ])
 
         // MP4 -> MKV -> MP4 passthrough
         let mkvURL = tempDir.appending(component: "muxed.mkv")
-        var toMKV = TranscodeJob(inputPath: mp4URL.path(percentEncoded: false), outputPath: mkvURL.path(percentEncoded: false))
+        var toMKV = TranscodeJob(
+            inputPath: mp4URL.path(percentEncoded: false), outputPath: mkvURL.path(percentEncoded: false))
         toMKV.overwriteExisting = true
         try await TranscodePipeline.run(job: toMKV)
         let mkvProbe = try await MediaProbe.inspect(path: mkvURL.path(percentEncoded: false))
         #expect(mkvProbe.streams?.count == 2)
         if let ffprobe = TestFixtures.findFFprobe() {
-            try TestFixtures.runProcess(ffprobe, args: ["-v", "error", "-show_streams", mkvURL.path(percentEncoded: false)])
+            try TestFixtures.runProcess(
+                ffprobe, args: ["-v", "error", "-show_streams", mkvURL.path(percentEncoded: false)])
         }
 
         let backMP4 = tempDir.appending(component: "back.mp4")
-        var toMP4 = TranscodeJob(inputPath: mkvURL.path(percentEncoded: false), outputPath: backMP4.path(percentEncoded: false))
+        var toMP4 = TranscodeJob(
+            inputPath: mkvURL.path(percentEncoded: false), outputPath: backMP4.path(percentEncoded: false)
+        )
         toMP4.overwriteExisting = true
         try await TranscodePipeline.run(job: toMP4)
         let backProbe = try await MediaProbe.inspect(path: backMP4.path(percentEncoded: false))
@@ -795,18 +884,22 @@ struct ContainerAndSubtitleTests {
 
         // MP4 -> MPEG-TS + HLS
         let tsURL = tempDir.appending(component: "muxed.ts")
-        var toTS = TranscodeJob(inputPath: mp4URL.path(percentEncoded: false), outputPath: tsURL.path(percentEncoded: false))
+        var toTS = TranscodeJob(
+            inputPath: mp4URL.path(percentEncoded: false), outputPath: tsURL.path(percentEncoded: false))
         toTS.overwriteExisting = true
         try await TranscodePipeline.run(job: toTS)
         let tsProbe = try await MediaProbe.inspect(path: tsURL.path(percentEncoded: false))
         #expect(tsProbe.format?.format_name == "mpegts")
         #expect(tsProbe.streams?.count == 2)
         if let ffprobe = TestFixtures.findFFprobe() {
-            try TestFixtures.runProcess(ffprobe, args: ["-v", "error", "-show_streams", tsURL.path(percentEncoded: false)])
+            try TestFixtures.runProcess(
+                ffprobe, args: ["-v", "error", "-show_streams", tsURL.path(percentEncoded: false)])
         }
 
         let m3u8URL = tempDir.appending(component: "stream.m3u8")
-        var hlsJob = TranscodeJob(inputPath: mp4URL.path(percentEncoded: false), outputPath: m3u8URL.path(percentEncoded: false))
+        var hlsJob = TranscodeJob(
+            inputPath: mp4URL.path(percentEncoded: false), outputPath: m3u8URL.path(percentEncoded: false)
+        )
         hlsJob.hlsSegmentSeconds = 0.5
         hlsJob.overwriteExisting = true
         try await TranscodePipeline.run(job: hlsJob)
@@ -814,7 +907,9 @@ struct ContainerAndSubtitleTests {
         #expect(m3u8Text.contains("#EXTM3U"))
         #expect(m3u8Text.contains("stream0.ts"))
         #expect(m3u8Text.contains("#EXT-X-ENDLIST"))
-        #expect(FileManager.default.fileExists(atPath: tempDir.appending(component: "stream0.ts").path(percentEncoded: false)))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: tempDir.appending(component: "stream0.ts").path(percentEncoded: false)))
     }
 
     @Test("PipeInputSpooler detects container format from magic bytes")

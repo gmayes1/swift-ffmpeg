@@ -9,7 +9,9 @@ public enum VideoFilter: Sendable {
     case null
     case scale(widthExpr: FilterExpr, heightExpr: FilterExpr)
     case crop(widthExpr: FilterExpr, heightExpr: FilterExpr, xExpr: FilterExpr?, yExpr: FilterExpr?)
-    case pad(widthExpr: FilterExpr, heightExpr: FilterExpr, xExpr: FilterExpr?, yExpr: FilterExpr?, rgba: (UInt8, UInt8, UInt8, UInt8))
+    case pad(
+        widthExpr: FilterExpr, heightExpr: FilterExpr, xExpr: FilterExpr?, yExpr: FilterExpr?,
+        rgba: (UInt8, UInt8, UInt8, UInt8))
     case hflip
     case vflip
     case transpose(mode: Int)
@@ -21,8 +23,12 @@ public enum VideoFilter: Sendable {
     case unsharp(lx: Int, ly: Int, amount: Double)
     case gblur(sigma: Double)
     case boxblur(radius: Double)
-    case drawbox(xExpr: FilterExpr, yExpr: FilterExpr, widthExpr: FilterExpr, heightExpr: FilterExpr, rgba: (UInt8, UInt8, UInt8, UInt8), thickness: Int)
-    case fade(isFadeOut: Bool, startSeconds: Double, durationSeconds: Double, rgba: (UInt8, UInt8, UInt8, UInt8)?)
+    case drawbox(
+        xExpr: FilterExpr, yExpr: FilterExpr, widthExpr: FilterExpr, heightExpr: FilterExpr,
+        rgba: (UInt8, UInt8, UInt8, UInt8), thickness: Int)
+    case fade(
+        isFadeOut: Bool, startSeconds: Double, durationSeconds: Double,
+        rgba: (UInt8, UInt8, UInt8, UInt8)?)
     case setpts(factor: Double)
     case yadif
     case format(RawPixelFormat)
@@ -70,17 +76,20 @@ public enum VideoFilter: Sendable {
                 if wExpr.isConstant && hExpr.isConstant {
                     let w = Int(wExpr.evaluate(in: .init()).rounded())
                     let h = Int(hExpr.evaluate(in: .init()).rounded())
-                    guard (w > 0 || w == -1 || w == -2),
-                          (h > 0 || h == -1 || h == -2),
-                          !(w < 0 && h < 0) else {
+                    guard w > 0 || w == -1 || w == -2,
+                        h > 0 || h == -1 || h == -2,
+                        !(w < 0 && h < 0)
+                    else {
                         throw FFmpegError.unsupportedFilter("scale=\(argString)")
                     }
                 }
                 result.append(.scale(widthExpr: wExpr, heightExpr: hExpr))
 
             case "crop":
-                let wRaw = kv["w"] ?? kv["out_w"] ?? kv["ow"] ?? (positional.count > 0 ? positional[0] : nil)
-                let hRaw = kv["h"] ?? kv["out_h"] ?? kv["oh"] ?? (positional.count > 1 ? positional[1] : nil)
+                let wRaw =
+                    kv["w"] ?? kv["out_w"] ?? kv["ow"] ?? (positional.count > 0 ? positional[0] : nil)
+                let hRaw =
+                    kv["h"] ?? kv["out_h"] ?? kv["oh"] ?? (positional.count > 1 ? positional[1] : nil)
                 guard let wStr = wRaw, let hStr = hRaw else {
                     throw FFmpegError.unsupportedFilter("crop=\(argString)")
                 }
@@ -99,8 +108,10 @@ public enum VideoFilter: Sendable {
                 result.append(.crop(widthExpr: wExpr, heightExpr: hExpr, xExpr: xExpr, yExpr: yExpr))
 
             case "pad":
-                let wRaw = kv["w"] ?? kv["width"] ?? kv["ow"] ?? (positional.count > 0 ? positional[0] : nil)
-                let hRaw = kv["h"] ?? kv["height"] ?? kv["oh"] ?? (positional.count > 1 ? positional[1] : nil)
+                let wRaw =
+                    kv["w"] ?? kv["width"] ?? kv["ow"] ?? (positional.count > 0 ? positional[0] : nil)
+                let hRaw =
+                    kv["h"] ?? kv["height"] ?? kv["oh"] ?? (positional.count > 1 ? positional[1] : nil)
                 guard let wStr = wRaw, let hStr = hRaw else {
                     throw FFmpegError.unsupportedFilter("pad=\(argString)")
                 }
@@ -111,13 +122,14 @@ public enum VideoFilter: Sendable {
                 let xExpr = try xRaw.map(FilterExpr.parse)
                 let yExpr = try yRaw.map(FilterExpr.parse)
                 let colorRaw = kv["color"] ?? kv["c"] ?? (positional.count > 4 ? positional[4] : "black")
-                result.append(.pad(
-                    widthExpr: wExpr,
-                    heightExpr: hExpr,
-                    xExpr: xExpr,
-                    yExpr: yExpr,
-                    rgba: parseColorRGBA(colorRaw)
-                ))
+                result.append(
+                    .pad(
+                        widthExpr: wExpr,
+                        heightExpr: hExpr,
+                        xExpr: xExpr,
+                        yExpr: yExpr,
+                        rgba: parseColorRGBA(colorRaw)
+                    ))
 
             case "rotate":
                 let angleRaw = kv["angle"] ?? kv["a"] ?? positional.first ?? "0"
@@ -142,15 +154,17 @@ public enum VideoFilter: Sendable {
                     default: throw FFmpegError.unsupportedFilter("eq parameter '\(k)'")
                     }
                 }
-                result.append(.eq(brightness: brightness, contrast: contrast, saturation: saturation, gamma: gamma))
+                result.append(
+                    .eq(brightness: brightness, contrast: contrast, saturation: saturation, gamma: gamma))
 
             case "sepia":
-                result.append(.colorchannelmixer(matrix: [
-                    0.393, 0.769, 0.189, 0.0,
-                    0.349, 0.686, 0.168, 0.0,
-                    0.272, 0.534, 0.131, 0.0,
-                    0.0,   0.0,   0.0,   1.0,
-                ]))
+                result.append(
+                    .colorchannelmixer(matrix: [
+                        0.393, 0.769, 0.189, 0.0,
+                        0.349, 0.686, 0.168, 0.0,
+                        0.272, 0.534, 0.131, 0.0,
+                        0.0, 0.0, 0.0, 1.0,
+                    ]))
 
             case "colorchannelmixer":
                 let keys = [
@@ -207,37 +221,43 @@ public enum VideoFilter: Sendable {
                 let colorRaw = kv["color"] ?? kv["c"] ?? (positional.count > 4 ? positional[4] : "black")
                 let thickRaw = kv["t"] ?? kv["thickness"] ?? (positional.count > 5 ? positional[5] : "3")
                 let thickLower = thickRaw.lowercased()
-                let thickness = (thickLower == "fill" || thickLower == "max")
+                let thickness =
+                    (thickLower == "fill" || thickLower == "max")
                     ? -1
                     : max(1, Int(thickRaw) ?? 3)
-                result.append(.drawbox(
-                    xExpr: try FilterExpr.parse(xRaw),
-                    yExpr: try FilterExpr.parse(yRaw),
-                    widthExpr: try FilterExpr.parse(wRaw),
-                    heightExpr: try FilterExpr.parse(hRaw),
-                    rgba: parseColorRGBA(colorRaw),
-                    thickness: thickness
-                ))
+                result.append(
+                    .drawbox(
+                        xExpr: try FilterExpr.parse(xRaw),
+                        yExpr: try FilterExpr.parse(yRaw),
+                        widthExpr: try FilterExpr.parse(wRaw),
+                        heightExpr: try FilterExpr.parse(hRaw),
+                        rgba: parseColorRGBA(colorRaw),
+                        thickness: thickness
+                    ))
 
             case "fade":
                 let type = (kv["t"] ?? kv["type"] ?? "in").lowercased()
                 let st = (kv["st"] ?? kv["start_time"]).flatMap(Double.init) ?? 0.0
                 let dur = (kv["d"] ?? kv["duration"]).flatMap(Double.init) ?? 1.0
                 let fadeRGBA = (kv["color"] ?? kv["c"]).map(parseColorRGBA)
-                result.append(.fade(
-                    isFadeOut: type == "out",
-                    startSeconds: st,
-                    durationSeconds: max(0.001, dur),
-                    rgba: fadeRGBA
-                ))
+                result.append(
+                    .fade(
+                        isFadeOut: type == "out",
+                        startSeconds: st,
+                        durationSeconds: max(0.001, dur),
+                        rgba: fadeRGBA
+                    ))
 
             case "setpts":
-                let exprText = FilterGraphTokenizer.stripOuterQuotes(argString.trimmingCharacters(in: .whitespaces))
+                let exprText = FilterGraphTokenizer.stripOuterQuotes(
+                    argString.trimmingCharacters(in: .whitespaces))
                 if exprText.uppercased().contains("PTS-STARTPTS") {
                     result.append(.setpts(factor: 1.0))
                 } else if !exprText.isEmpty {
                     let parsed = try FilterExpr.parse(exprText)
-                    let val = parsed.evaluate(in: .videoFilter(inWidth: 1, inHeight: 1, timeSeconds: 1.0, pts: 1.0, startPTS: 0.0, timebase: 1.0))
+                    let val = parsed.evaluate(
+                        in: .videoFilter(
+                            inWidth: 1, inHeight: 1, timeSeconds: 1.0, pts: 1.0, startPTS: 0.0, timebase: 1.0))
                     guard val.isFinite && val > 0 else {
                         throw FFmpegError.unsupportedFilter("setpts=\(argString)")
                     }
@@ -248,7 +268,8 @@ public enum VideoFilter: Sendable {
 
             case "format":
                 let fmtRaw = kv["pix_fmts"] ?? positional.first ?? argString
-                guard let pf = RawPixelFormat(ffmpegName: fmtRaw.trimmingCharacters(in: .whitespaces)) else {
+                guard let pf = RawPixelFormat(ffmpegName: fmtRaw.trimmingCharacters(in: .whitespaces))
+                else {
                     throw FFmpegError.unsupportedFilter("format=\(argString)")
                 }
                 result.append(.format(pf))
@@ -278,23 +299,24 @@ public struct VideoFilterProcessor: Sendable {
     }
 
     public var isIdentity: Bool {
-        explicitOutputSize == nil && filters.allSatisfy {
-            if case .null = $0 { return true }
-            return false
-        }
+        explicitOutputSize == nil
+            && filters.allSatisfy {
+                if case .null = $0 { return true }
+                return false
+            }
     }
 
     public var ptsFactor: Double {
         var factor = 1.0
         for filter in filters {
-            if case let .setpts(f) = filter { factor *= f }
+            if case .setpts(let f) = filter { factor *= f }
         }
         return factor
     }
 
     public func targetFPS(defaultFPS: Double?) -> Double? {
         for filter in filters.reversed() {
-            if case let .fps(rate) = filter {
+            if case .fps(let rate) = filter {
                 return rate
             }
         }
@@ -307,16 +329,16 @@ public struct VideoFilterProcessor: Sendable {
         for filter in filters {
             let ctx = FilterExpr.Context.videoFilter(inWidth: w, inHeight: h)
             switch filter {
-            case let .scale(wExpr, hExpr):
+            case .scale(let wExpr, let hExpr):
                 let targetW = Int(wExpr.evaluate(in: ctx).rounded())
                 let targetH = Int(hExpr.evaluate(in: ctx).rounded())
                 (w, h) = resolveScaleDimensions(inW: w, inH: h, targetW: targetW, targetH: targetH)
-            case let .crop(wExpr, hExpr, _, _):
+            case .crop(let wExpr, let hExpr, _, _):
                 let cropW = max(1, Int(wExpr.evaluate(in: ctx).rounded()))
                 let cropH = max(1, Int(hExpr.evaluate(in: ctx).rounded()))
                 w = min(w, cropW)
                 h = min(h, cropH)
-            case let .pad(wExpr, hExpr, _, _, _):
+            case .pad(let wExpr, let hExpr, _, _, _):
                 let padW = max(1, Int(wExpr.evaluate(in: ctx).rounded()))
                 let padH = max(1, Int(hExpr.evaluate(in: ctx).rounded()))
                 w = max(w, padW)
@@ -371,13 +393,17 @@ public struct VideoFilterProcessor: Sendable {
         }
 
         if let explicitOutputSize,
-           current.width != explicitOutputSize.width || current.height != explicitOutputSize.height {
-            current = scaleStraightBGRA(current, toWidth: explicitOutputSize.width, height: explicitOutputSize.height)
+            current.width != explicitOutputSize.width || current.height != explicitOutputSize.height
+        {
+            current = scaleStraightBGRA(
+                current, toWidth: explicitOutputSize.width, height: explicitOutputSize.height)
         }
         return current
     }
 
-    public func render(_ source: vImage.PixelBuffer<vImage.Interleaved8x4>, into destination: CVPixelBuffer) {
+    public func render(
+        _ source: vImage.PixelBuffer<vImage.Interleaved8x4>, into destination: CVPixelBuffer
+    ) {
         CVPixelBufferLockBaseAddress(destination, [])
         defer { CVPixelBufferUnlockBaseAddress(destination, []) }
         guard let base = CVPixelBufferGetBaseAddress(destination) else { return }
@@ -396,12 +422,18 @@ public struct VideoFilterProcessor: Sendable {
         }
     }
 
-    public func apply(from source: CVPixelBuffer, to destination: CVPixelBuffer, timeSeconds: Double = 0.0, frameIndex: Int = 0) {
+    public func apply(
+        from source: CVPixelBuffer, to destination: CVPixelBuffer, timeSeconds: Double = 0.0,
+        frameIndex: Int = 0
+    ) {
         let processed = processBGRA(source, timeSeconds: timeSeconds, frameIndex: frameIndex)
         render(processed, into: destination)
     }
 
-    public func apply(from source: CVReadOnlyPixelBuffer, to destination: borrowing CVMutablePixelBuffer, timeSeconds: Double = 0.0, frameIndex: Int = 0) {
+    public func apply(
+        from source: CVReadOnlyPixelBuffer, to destination: borrowing CVMutablePixelBuffer,
+        timeSeconds: Double = 0.0, frameIndex: Int = 0
+    ) {
         source.withUnsafeBuffer { srcBuf in
             let processed = processBGRA(srcBuf, timeSeconds: timeSeconds, frameIndex: frameIndex)
             destination.withUnsafeBuffer { dstBuf in
@@ -414,7 +446,8 @@ public struct VideoFilterProcessor: Sendable {
         from bgraBuffer: vImage.PixelBuffer<vImage.Interleaved8x4>,
         formatExtension: String
     ) throws -> Data {
-        let rgba = vImage.PixelBuffer<vImage.Interleaved8x4>(width: bgraBuffer.width, height: bgraBuffer.height)
+        let rgba = vImage.PixelBuffer<vImage.Interleaved8x4>(
+            width: bgraBuffer.width, height: bgraBuffer.height)
         bgraBuffer.permuteChannels(to: (2, 1, 0, 3), destination: rgba)
 
         if ["ppm", "pgm", "pam"].contains(formatExtension.lowercased()) {
@@ -426,41 +459,48 @@ public struct VideoFilterProcessor: Sendable {
         let cgImage: CGImage
         if extLower == "jpg" || extLower == "jpeg" || extLower == "bmp" {
             // Strip alpha for opaque container exports
-            guard let cgFormat = vImage_CGImageFormat(
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                colorSpace: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
-            ),
-            let img = rgba.makeCGImage(cgImageFormat: cgFormat) else {
+            guard
+                let cgFormat = vImage_CGImageFormat(
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    colorSpace: colorSpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+                ),
+                let img = rgba.makeCGImage(cgImageFormat: cgFormat)
+            else {
                 throw FFmpegError.mediaFailure("Failed to construct CGImage for image export.")
             }
             cgImage = img
         } else {
-            guard let cgFormat = vImage_CGImageFormat(
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                colorSpace: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-            ),
-            let img = rgba.makeCGImage(cgImageFormat: cgFormat) else {
+            guard
+                let cgFormat = vImage_CGImageFormat(
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    colorSpace: colorSpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+                ),
+                let img = rgba.makeCGImage(cgImageFormat: cgFormat)
+            else {
                 throw FFmpegError.mediaFailure("Failed to construct CGImage for image export.")
             }
             cgImage = img
         }
 
-        let utType: UTType = switch extLower {
-        case "jpg", "jpeg": .jpeg
-        case "tiff", "tif": .tiff
-        case "heic": .heic
-        case "bmp": .bmp
-        case "gif": .gif
-        case "webp": .webP
-        default: .png
-        }
+        let utType: UTType =
+            switch extLower {
+            case "jpg", "jpeg": .jpeg
+            case "tiff", "tif": .tiff
+            case "heic": .heic
+            case "bmp": .bmp
+            case "gif": .gif
+            case "webp": .webP
+            default: .png
+            }
 
         let outputData = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(outputData, utType.identifier as CFString, 1, nil) else {
+        guard
+            let dest = CGImageDestinationCreateWithData(outputData, utType.identifier as CFString, 1, nil)
+        else {
             throw FFmpegError.unsupportedFormat(formatExtension)
         }
         CGImageDestinationAddImage(dest, cgImage, nil)
@@ -489,16 +529,17 @@ public struct VideoFilterProcessor: Sendable {
         case .null, .fps, .setpts:
             return input
 
-        case let .format(targetFmt):
+        case .format(let targetFmt):
             return convertThroughPixelFormat(input, targetFormat: targetFmt)
 
-        case let .scale(wExpr, hExpr):
+        case .scale(let wExpr, let hExpr):
             let targetW = Int(wExpr.evaluate(in: baseCtx).rounded())
             let targetH = Int(hExpr.evaluate(in: baseCtx).rounded())
-            let (outW, outH) = resolveScaleDimensions(inW: inW, inH: inH, targetW: targetW, targetH: targetH)
+            let (outW, outH) = resolveScaleDimensions(
+                inW: inW, inH: inH, targetW: targetW, targetH: targetH)
             return scaleStraightBGRA(input, toWidth: outW, height: outH)
 
-        case let .crop(wExpr, hExpr, xExpr, yExpr):
+        case .crop(let wExpr, let hExpr, let xExpr, let yExpr):
             let evalW = max(1, Int(wExpr.evaluate(in: baseCtx).rounded()))
             let evalH = max(1, Int(hExpr.evaluate(in: baseCtx).rounded()))
             let actualW = min(evalW, inW)
@@ -526,7 +567,7 @@ public struct VideoFilterProcessor: Sendable {
             }
             return dest
 
-        case let .pad(wExpr, hExpr, xExpr, yExpr, rgba):
+        case .pad(let wExpr, let hExpr, let xExpr, let yExpr, let rgba):
             let padW = max(1, Int(wExpr.evaluate(in: baseCtx).rounded()))
             let padH = max(1, Int(hExpr.evaluate(in: baseCtx).rounded()))
             let outW = max(inW, padW)
@@ -577,7 +618,7 @@ public struct VideoFilterProcessor: Sendable {
             input.reflect(over: .vertical, destination: dest)
             return dest
 
-        case let .transpose(mode):
+        case .transpose(let mode):
             let rotated = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inH, height: inW)
             switch mode {
             case 0:
@@ -600,7 +641,7 @@ public struct VideoFilterProcessor: Sendable {
                 return input
             }
 
-        case let .rotate(angleExpr, rgba):
+        case .rotate(let angleExpr, let rgba):
             let rawRadians = angleExpr.evaluate(in: baseCtx)
             let radians = rawRadians.isFinite ? rawRadians : 0.0
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
@@ -624,16 +665,17 @@ public struct VideoFilterProcessor: Sendable {
         case .negate:
             let divisor: Int32 = 1
             var matrix: [Int16] = [
-                -1,  0,  0, 0,
-                 0, -1,  0, 0,
-                 0,  0, -1, 0,
-                 0,  0,  0, 1,
+                -1, 0, 0, 0,
+                0, -1, 0, 0,
+                0, 0, -1, 0,
+                0, 0, 0, 1,
             ]
             var preBias: [Int16] = [0, 0, 0, 0]
             var postBias: [Int32] = [255, 255, 255, 0]
-            return applyColorMatrix(to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
+            return applyColorMatrix(
+                to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
 
-        case let .eq(brightness, contrast, saturation, gamma):
+        case .eq(let brightness, let contrast, let saturation, let gamma):
             var current = input
             if abs(brightness) > 1e-6 || abs(contrast - 1.0) > 1e-6 || abs(saturation - 1.0) > 1e-6 {
                 let c = Float(contrast)
@@ -650,22 +692,26 @@ public struct VideoFilterProcessor: Sendable {
                 let divisor: Int32 = 256
                 let scale = Float(divisor)
                 var matrix: [Int16] = [
-                    Int16(((c * (sb + s)) * scale).rounded()), Int16(((c * sb) * scale).rounded()), Int16(((c * sb) * scale).rounded()), 0,
-                    Int16(((c * sg) * scale).rounded()), Int16(((c * (sg + s)) * scale).rounded()), Int16(((c * sg) * scale).rounded()), 0,
-                    Int16(((c * sr) * scale).rounded()), Int16(((c * sr) * scale).rounded()), Int16(((c * (sr + s)) * scale).rounded()), 0,
+                    Int16(((c * (sb + s)) * scale).rounded()), Int16(((c * sb) * scale).rounded()),
+                    Int16(((c * sb) * scale).rounded()), 0,
+                    Int16(((c * sg) * scale).rounded()), Int16(((c * (sg + s)) * scale).rounded()),
+                    Int16(((c * sg) * scale).rounded()), 0,
+                    Int16(((c * sr) * scale).rounded()), Int16(((c * sr) * scale).rounded()),
+                    Int16(((c * (sr + s)) * scale).rounded()), 0,
                     0, 0, 0, Int16(divisor),
                 ]
                 var preBias: [Int16] = [-128, -128, -128, 0]
                 let postOffset = Int32(((128.0 + bOffset) * scale).rounded())
                 var postBias: [Int32] = [postOffset, postOffset, postOffset, 0]
-                current = applyColorMatrix(to: current, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
+                current = applyColorMatrix(
+                    to: current, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
             }
             if abs(gamma - 1.0) > 1e-4 {
                 current = applyGammaLUT(to: current, gamma: gamma)
             }
             return current
 
-        case let .colorchannelmixer(mat):
+        case .colorchannelmixer(let mat):
             // mat is row-major RGBA weights [rr, rg, rb, ra, gr, gg, gb, ga, br, bg, bb, ba, ar, ag, ab, aa]
             // vImageMatrixMultiply uses BGRA column-major 4x4 matrix
             let divisor: Int32 = 256
@@ -679,22 +725,25 @@ public struct VideoFilterProcessor: Sendable {
                 // Col 0 (B_in): [bb, gb, rb, ab]
                 clamped(mat[10]), clamped(mat[6]), clamped(mat[2]), clamped(mat[14]),
                 // Col 1 (G_in): [bg, gg, rg, ag]
-                clamped(mat[9]),  clamped(mat[5]), clamped(mat[1]), clamped(mat[13]),
+                clamped(mat[9]), clamped(mat[5]), clamped(mat[1]), clamped(mat[13]),
                 // Col 2 (R_in): [br, gr, rr, ar]
-                clamped(mat[8]),  clamped(mat[4]), clamped(mat[0]), clamped(mat[12]),
+                clamped(mat[8]), clamped(mat[4]), clamped(mat[0]), clamped(mat[12]),
                 // Col 3 (A_in): [ba, ga, ra, aa]
                 clamped(mat[11]), clamped(mat[7]), clamped(mat[3]), clamped(mat[15]),
             ]
             var preBias: [Int16] = [0, 0, 0, 0]
             var postBias: [Int32] = [0, 0, 0, 0]
-            return applyColorMatrix(to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
+            return applyColorMatrix(
+                to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
 
-        case let .hue(degrees, saturation, brightness):
+        case .hue(let degrees, let saturation, let brightness):
             let rad = degrees * .pi / 180.0
             let cosA = cos(rad)
             let sinA = sin(rad)
             let s = saturation
-            let lumR = 0.213, lumG = 0.715, lumB = 0.072
+            let lumR = 0.213
+            let lumG = 0.715
+            let lumB = 0.072
             let r00 = (lumR + cosA * (1 - lumR) + sinA * (-lumR)) * s
             let r01 = (lumG + cosA * (-lumG) + sinA * (-lumG)) * s
             let r02 = (lumB + cosA * (-lumB) + sinA * (1 - lumB)) * s
@@ -708,25 +757,32 @@ public struct VideoFilterProcessor: Sendable {
             let divisor: Int32 = 256
             let scale = Double(divisor)
             var matrix: [Int16] = [
-                Int16((r22 * scale).rounded()), Int16((r12 * scale).rounded()), Int16((r02 * scale).rounded()), 0,
-                Int16((r21 * scale).rounded()), Int16((r11 * scale).rounded()), Int16((r01 * scale).rounded()), 0,
-                Int16((r20 * scale).rounded()), Int16((r10 * scale).rounded()), Int16((r00 * scale).rounded()), 0,
+                Int16((r22 * scale).rounded()), Int16((r12 * scale).rounded()),
+                Int16((r02 * scale).rounded()), 0,
+                Int16((r21 * scale).rounded()), Int16((r11 * scale).rounded()),
+                Int16((r01 * scale).rounded()), 0,
+                Int16((r20 * scale).rounded()), Int16((r10 * scale).rounded()),
+                Int16((r00 * scale).rounded()), 0,
                 0, 0, 0, Int16(divisor),
             ]
             var preBias: [Int16] = [0, 0, 0, 0]
             let bOff = Int32((brightness * 255.0 * scale).rounded())
             var postBias: [Int32] = [bOff, bOff, bOff, 0]
-            return applyColorMatrix(to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
+            return applyColorMatrix(
+                to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
 
-        case let .unsharp(lx, ly, amount):
+        case .unsharp(let lx, let ly, let amount):
             if abs(amount) < 1e-6 { return input }
             let blurred = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
-            input.boxConvolve(kernelSize: vImage.Size(width: lx, height: ly), edgeMode: .extend, destination: blurred)
+            input.boxConvolve(
+                kernelSize: vImage.Size(width: lx, height: ly), edgeMode: .extend, destination: blurred)
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
             input.withUnsafeVImageBuffer { srcBuf in
                 blurred.withUnsafeVImageBuffer { blurBuf in
                     dest.withUnsafeVImageBuffer { dstBuf in
-                        guard let sBase = srcBuf.data, let bBase = blurBuf.data, let dBase = dstBuf.data else { return }
+                        guard let sBase = srcBuf.data, let bBase = blurBuf.data, let dBase = dstBuf.data else {
+                            return
+                        }
                         for row in 0..<inH {
                             let sRow = sBase.advanced(by: row * srcBuf.rowBytes)
                             let bRow = bBase.advanced(by: row * blurBuf.rowBytes)
@@ -737,7 +793,8 @@ public struct VideoFilterProcessor: Sendable {
                                     let sv = Int(sRow.load(fromByteOffset: off + c, as: UInt8.self))
                                     let bv = Int(bRow.load(fromByteOffset: off + c, as: UInt8.self))
                                     let val = sv + Int((amount * Double(sv - bv)).rounded())
-                                    dRow.storeBytes(of: UInt8(max(0, min(255, val))), toByteOffset: off + c, as: UInt8.self)
+                                    dRow.storeBytes(
+                                        of: UInt8(max(0, min(255, val))), toByteOffset: off + c, as: UInt8.self)
                                 }
                                 let sa = sRow.load(fromByteOffset: off + 3, as: UInt8.self)
                                 dRow.storeBytes(of: sa, toByteOffset: off + 3, as: UInt8.self)
@@ -748,35 +805,41 @@ public struct VideoFilterProcessor: Sendable {
             }
             return dest
 
-        case let .gblur(sigma):
+        case .gblur(let sigma):
             if sigma <= 0.01 { return input }
             let k = max(3, (Int((sigma * 2.0).rounded()) | 1))
             let temp = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
             if Self.hasPartialAlpha(input) {
                 let premul = Self.premultiply(input)
-                premul.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: temp)
-                temp.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+                premul.tentConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: temp)
+                temp.tentConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
                 return Self.unpremultiply(dest)
             } else {
-                input.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: temp)
-                temp.tentConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+                input.tentConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: temp)
+                temp.tentConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
                 return dest
             }
 
-        case let .boxblur(radius):
+        case .boxblur(let radius):
             let k = max(3, (Int((radius * 2.0 + 1.0).rounded()) | 1))
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
             if Self.hasPartialAlpha(input) {
                 let premul = Self.premultiply(input)
-                premul.boxConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+                premul.boxConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
                 return Self.unpremultiply(dest)
             } else {
-                input.boxConvolve(kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
+                input.boxConvolve(
+                    kernelSize: vImage.Size(width: k, height: k), edgeMode: .extend, destination: dest)
                 return dest
             }
 
-        case let .drawbox(xExpr, yExpr, wExpr, hExpr, rgba, thickness):
+        case .drawbox(let xExpr, let yExpr, let wExpr, let hExpr, let rgba, let thickness):
             let bx = Int(xExpr.evaluate(in: baseCtx).rounded())
             let by = Int(yExpr.evaluate(in: baseCtx).rounded())
             let bw = max(1, Int(wExpr.evaluate(in: baseCtx).rounded()))
@@ -794,7 +857,8 @@ public struct VideoFilterProcessor: Sendable {
                 for py in y0..<y1 {
                     let rowPtr = base.advanced(by: py * dstBuf.rowBytes)
                     for px in x0..<x1 {
-                        let isBorder = thickness < 0
+                        let isBorder =
+                            thickness < 0
                             || px < x0 + thickness || px >= x1 - thickness
                             || py < y0 + thickness || py >= y1 - thickness
                         if isBorder {
@@ -809,9 +873,15 @@ public struct VideoFilterProcessor: Sendable {
                                 let dG = Int(rowPtr.load(fromByteOffset: off + 1, as: UInt8.self))
                                 let dR = Int(rowPtr.load(fromByteOffset: off + 2, as: UInt8.self))
                                 let dA = Int(rowPtr.load(fromByteOffset: off + 3, as: UInt8.self))
-                                rowPtr.storeBytes(of: UInt8((Int(rgba.2) * fgA + dB * invA + 127) / 255), toByteOffset: off + 0, as: UInt8.self)
-                                rowPtr.storeBytes(of: UInt8((Int(rgba.1) * fgA + dG * invA + 127) / 255), toByteOffset: off + 1, as: UInt8.self)
-                                rowPtr.storeBytes(of: UInt8((Int(rgba.0) * fgA + dR * invA + 127) / 255), toByteOffset: off + 2, as: UInt8.self)
+                                rowPtr.storeBytes(
+                                    of: UInt8((Int(rgba.2) * fgA + dB * invA + 127) / 255), toByteOffset: off + 0,
+                                    as: UInt8.self)
+                                rowPtr.storeBytes(
+                                    of: UInt8((Int(rgba.1) * fgA + dG * invA + 127) / 255), toByteOffset: off + 1,
+                                    as: UInt8.self)
+                                rowPtr.storeBytes(
+                                    of: UInt8((Int(rgba.0) * fgA + dR * invA + 127) / 255), toByteOffset: off + 2,
+                                    as: UInt8.self)
                                 rowPtr.storeBytes(of: UInt8(max(dA, fgA)), toByteOffset: off + 3, as: UInt8.self)
                             }
                         }
@@ -820,7 +890,7 @@ public struct VideoFilterProcessor: Sendable {
             }
             return dest
 
-        case let .fade(isFadeOut, startSeconds, durationSeconds, fadeColor):
+        case .fade(let isFadeOut, let startSeconds, let durationSeconds, let fadeColor):
             let progress = max(0.0, min(1.0, (timeSeconds - startSeconds) / durationSeconds))
             let gain = isFadeOut ? (1.0 - progress) : progress
             let divisor: Int32 = 256
@@ -840,7 +910,8 @@ public struct VideoFilterProcessor: Sendable {
                 Int32((Double(fc.0) * inv * Double(divisor)).rounded()),
                 0,
             ]
-            return applyColorMatrix(to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
+            return applyColorMatrix(
+                to: input, matrix: &matrix, divisor: divisor, preBias: &preBias, postBias: &postBias)
 
         case .yadif:
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
@@ -856,8 +927,9 @@ public struct VideoFilterProcessor: Sendable {
                             let prevRow = sBase.advanced(by: (row - 1) * srcBuf.rowBytes)
                             let nextRow = sBase.advanced(by: (row + 1) * srcBuf.rowBytes)
                             for i in 0..<rowBytes {
-                                let avg = (UInt16(prevRow.load(fromByteOffset: i, as: UInt8.self))
-                                    + UInt16(nextRow.load(fromByteOffset: i, as: UInt8.self))) >> 1
+                                let avg =
+                                    (UInt16(prevRow.load(fromByteOffset: i, as: UInt8.self))
+                                        + UInt16(nextRow.load(fromByteOffset: i, as: UInt8.self))) >> 1
                                 dstRow.storeBytes(of: UInt8(avg), toByteOffset: i, as: UInt8.self)
                             }
                         }
@@ -887,12 +959,15 @@ public struct VideoFilterProcessor: Sendable {
             srcBGRA.withUnsafeMutableBytes { dstRaw in
                 guard let sBase = buf.data, let dBase = dstRaw.baseAddress else { return }
                 for y in 0..<convH {
-                    memcpy(dBase.advanced(by: y * packedRowBytes), sBase.advanced(by: y * buf.rowBytes), packedRowBytes)
+                    memcpy(
+                        dBase.advanced(by: y * packedRowBytes), sBase.advanced(by: y * buf.rowBytes),
+                        packedRowBytes)
                 }
             }
         }
 
-        var intermediate = [UInt8](repeating: 0, count: targetFormat.frameByteCount(width: convW, height: convH))
+        var intermediate = [UInt8](
+            repeating: 0, count: targetFormat.frameByteCount(width: convW, height: convH))
         var roundTripBGRA = [UInt8](repeating: 0, count: srcBGRA.count)
         let matrix: VideoColorMatrix = convW >= 1280 ? .bt709 : .bt601
         do {
@@ -926,7 +1001,9 @@ public struct VideoFilterProcessor: Sendable {
             roundTripBGRA.withUnsafeBytes { raw in
                 guard let sBase = raw.baseAddress, let dBase = dstBuf.data else { return }
                 for y in 0..<convH {
-                    memcpy(dBase.advanced(by: y * dstBuf.rowBytes), sBase.advanced(by: y * packedRowBytes), packedRowBytes)
+                    memcpy(
+                        dBase.advanced(by: y * dstBuf.rowBytes), sBase.advanced(by: y * packedRowBytes),
+                        packedRowBytes)
                 }
             }
         }
@@ -1002,7 +1079,9 @@ public struct VideoFilterProcessor: Sendable {
         return found
     }
 
-    public static func premultiply(_ input: vImage.PixelBuffer<vImage.Interleaved8x4>) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+    public static func premultiply(_ input: vImage.PixelBuffer<vImage.Interleaved8x4>)
+        -> vImage.PixelBuffer<vImage.Interleaved8x4>
+    {
         let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: input.width, height: input.height)
         input.withUnsafeVImageBuffer { srcBuf in
             dest.withUnsafeVImageBuffer { dstBuf in
@@ -1014,7 +1093,9 @@ public struct VideoFilterProcessor: Sendable {
         return dest
     }
 
-    public static func unpremultiply(_ input: vImage.PixelBuffer<vImage.Interleaved8x4>) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+    public static func unpremultiply(_ input: vImage.PixelBuffer<vImage.Interleaved8x4>)
+        -> vImage.PixelBuffer<vImage.Interleaved8x4>
+    {
         let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: input.width, height: input.height)
         input.withUnsafeVImageBuffer { srcBuf in
             dest.withUnsafeVImageBuffer { dstBuf in

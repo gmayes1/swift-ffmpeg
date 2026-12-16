@@ -1,16 +1,19 @@
+import AVFoundation
 import Accelerate
 import AudioToolbox
-import AVFoundation
 import CoreVideo
 import Foundation
 import Testing
+
 @testable import SwiftFFmpegCore
 
 @Suite("Video Alpha, Expressions, Lavfi Sources & Audio DSP")
 struct FilterAndDSPTests {
     @Test("Expression video filters, format=gray/yuv420p, gamma LUT, and sepia execute accurately")
     func videoFilterAccuracy() throws {
-        let chain = try VideoFilter.parseChain("scale=iw/2:-2,crop=iw/2:ih/2:(iw-ow)/2:(ih-oh)/2,drawbox=x=2:y=2:w=4:h=4:color=red@0.5:t=fill,eq=gamma=2.0,sepia,format=gray")
+        let chain = try VideoFilter.parseChain(
+            "scale=iw/2:-2,crop=iw/2:ih/2:(iw-ow)/2:(ih-oh)/2,drawbox=x=2:y=2:w=4:h=4:color=red@0.5:t=fill,eq=gamma=2.0,sepia,format=gray"
+        )
         let proc = VideoFilterProcessor(filters: chain)
         #expect(!proc.isIdentity)
 
@@ -68,11 +71,13 @@ struct FilterAndDSPTests {
             }
         }
         let pngURL = tempDir.appending(component: "alpha.png")
-        let pngData = try VideoFilterProcessor(filters: []).encodeImage(from: alphaPB, formatExtension: "png")
+        let pngData = try VideoFilterProcessor(filters: []).encodeImage(
+            from: alphaPB, formatExtension: "png")
         try pngData.write(to: pngURL)
 
         let decoded = try ImageFormatPipeline.decodeImageFramesBGRA(url: pngURL)[0]
-        let scaled = VideoFilterProcessor(filters: try VideoFilter.parseChain("scale=32:32")).processBuffer(decoded)
+        let scaled = VideoFilterProcessor(filters: try VideoFilter.parseChain("scale=32:32"))
+            .processBuffer(decoded)
         scaled.withUnsafeVImageBuffer { buf in
             guard let base = buf.data else { return }
             // Top-left transparent row stays transparent
@@ -85,7 +90,8 @@ struct FilterAndDSPTests {
 
         // Clipped negative overlay coordinate and DAG multi-step graph
         let compURL = tempDir.appending(component: "dag_overlay.png")
-        var job = TranscodeJob(inputPath: "color=c=blue:s=32x32:r=5:d=0.2", outputPath: compURL.path(percentEncoded: false))
+        var job = TranscodeJob(
+            inputPath: "color=c=blue:s=32x32:r=5:d=0.2", outputPath: compURL.path(percentEncoded: false))
         job.inputs = [
             InputSpec(path: "color=c=blue:s=32x32:r=5:d=0.2", format: "lavfi"),
             InputSpec(path: pngURL.path(percentEncoded: false)),
@@ -97,8 +103,8 @@ struct FilterAndDSPTests {
         compOut.withUnsafeVImageBuffer { buf in
             guard let base = buf.data else { return }
             // Top-left had transparent overlay so blue background shines through
-            #expect(base.load(fromByteOffset: 0, as: UInt8.self) == 255) // B
-            #expect(base.load(fromByteOffset: 2, as: UInt8.self) == 0)   // R
+            #expect(base.load(fromByteOffset: 0, as: UInt8.self) == 255)  // B
+            #expect(base.load(fromByteOffset: 2, as: UInt8.self) == 0)  // R
         }
     }
 
@@ -128,10 +134,12 @@ struct FilterAndDSPTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let pcmOut = tempDir.appending(component: "cascade.s16le")
-        var aJob = TranscodeJob(inputPath: "sine=f=440:r=48000:c=2:d=0.5", outputPath: pcmOut.path(percentEncoded: false))
+        var aJob = TranscodeJob(
+            inputPath: "sine=f=440:r=48000:c=2:d=0.5", outputPath: pcmOut.path(percentEncoded: false))
         aJob.inputFormat = "lavfi"
         aJob.outputFormat = "s16le"
-        aJob.audioFilterGraph = "lowshelf=f=200:g=2,highshelf=f=4000:g=-2,allpass=f=1000,bandreject=f=60:w=2,acompressor=threshold=-20dB:ratio=3,alimiter=limit=0.9,volumedetect,atempo=4.0"
+        aJob.audioFilterGraph =
+            "lowshelf=f=200:g=2,highshelf=f=4000:g=-2,allpass=f=1000,bandreject=f=60:w=2,acompressor=threshold=-20dB:ratio=3,alimiter=limit=0.9,volumedetect,atempo=4.0"
         aJob.maxAudioFrames = 1500
         aJob.overwriteExisting = true
         try await TranscodePipeline.run(job: aJob)

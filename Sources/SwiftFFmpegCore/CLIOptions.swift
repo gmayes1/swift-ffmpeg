@@ -88,9 +88,10 @@ public struct VideoDimensions: Equatable, Sendable {
         }
         let parts = lower.split(separator: "x", omittingEmptySubsequences: false)
         guard parts.count == 2,
-              let w = Int(parts[0]),
-              let h = Int(parts[1]),
-              w > 0, h > 0 else {
+            let w = Int(parts[0]),
+            let h = Int(parts[1]),
+            w > 0, h > 0
+        else {
             throw FFmpegError.invalidDimensions(string)
         }
         self.width = w
@@ -285,7 +286,7 @@ public struct TranscodeJob: Sendable {
     public var disableVideo: Bool = false
     public var disableAudio: Bool = false
     public var disableSubtitles: Bool = false
-    public var overwriteExisting: Bool? = nil // true = -y, false = -n, nil = default
+    public var overwriteExisting: Bool? = nil  // true = -y, false = -n, nil = default
     public var optimizeForNetworkUse: Bool = false
     public var threads: Int?
     public var logLevel: LogLevel = .info
@@ -445,7 +446,9 @@ public enum CLIParser {
         guard positional.count == 2 else {
             throw FFmpegError.invalidArguments("Usage: remux [-y|-n] <input> <output>")
         }
-        return .remux(input: positional[0], output: positional[1], overwrite: overwrite, threads: threads, logLevel: logLevel)
+        return .remux(
+            input: positional[0], output: positional[1], overwrite: overwrite, threads: threads,
+            logLevel: logLevel)
     }
 
     private static func parsePlay(args: [String], toolName: String) throws -> CLICommand {
@@ -465,7 +468,9 @@ public enum CLIParser {
                 return .help(toolName: toolName)
             case "-i":
                 idx += 1
-                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing input path after -i") }
+                guard idx < args.count else {
+                    throw FFmpegError.invalidArguments("Missing input path after -i")
+                }
                 path = args[idx]
             case "-v", "-loglevel":
                 idx += 1
@@ -586,19 +591,27 @@ public enum CLIParser {
                 countPackets = true
             case "-select_streams":
                 idx += 1
-                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing value for -select_streams") }
+                guard idx < args.count else {
+                    throw FFmpegError.invalidArguments("Missing value for -select_streams")
+                }
                 selectStreams = args[idx]
             case "-read_intervals":
                 idx += 1
-                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing value for -read_intervals") }
+                guard idx < args.count else {
+                    throw FFmpegError.invalidArguments("Missing value for -read_intervals")
+                }
                 readIntervals = args[idx]
             case "-show_entries":
                 idx += 1
-                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing value for -show_entries") }
+                guard idx < args.count else {
+                    throw FFmpegError.invalidArguments("Missing value for -show_entries")
+                }
                 showEntries = parseShowEntries(args[idx])
             case "-i":
                 idx += 1
-                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing input path after -i") }
+                guard idx < args.count else {
+                    throw FFmpegError.invalidArguments("Missing input path after -i")
+                }
                 path = args[idx]
             case "-hide_banner":
                 break
@@ -618,29 +631,33 @@ public enum CLIParser {
             throw FFmpegError.missingInput
         }
         let hasEntries = !showEntries.isEmpty
-        let hasAnyShowFlag = explicitShowFormat || explicitShowStreams || showChapters || showPackets || showFrames
-        let showFormat = explicitShowFormat || (hasEntries ? showEntries["format"] != nil : !hasAnyShowFlag)
-        let showStreams = explicitShowStreams || (hasEntries ? showEntries["stream"] != nil : !hasAnyShowFlag)
+        let hasAnyShowFlag =
+            explicitShowFormat || explicitShowStreams || showChapters || showPackets || showFrames
+        let showFormat =
+            explicitShowFormat || (hasEntries ? showEntries["format"] != nil : !hasAnyShowFlag)
+        let showStreams =
+            explicitShowStreams || (hasEntries ? showEntries["stream"] != nil : !hasAnyShowFlag)
         let resolvedChapters = showChapters || showEntries["chapter"] != nil
         let resolvedPackets = showPackets || showEntries["packet"] != nil
         let resolvedFrames = showFrames || showEntries["frame"] != nil
-        return .probe(ProbeOptions(
-            path: resolvedPath,
-            outputFormat: outputFormat,
-            noPrintWrappers: noPrintWrappers,
-            noKey: noKey,
-            showFormat: showFormat,
-            showStreams: showStreams,
-            showChapters: resolvedChapters,
-            showPackets: resolvedPackets,
-            showFrames: resolvedFrames,
-            countFrames: countFrames,
-            countPackets: countPackets,
-            selectStreams: selectStreams,
-            showEntries: showEntries,
-            readIntervals: readIntervals,
-            logLevel: logLevel
-        ))
+        return .probe(
+            ProbeOptions(
+                path: resolvedPath,
+                outputFormat: outputFormat,
+                noPrintWrappers: noPrintWrappers,
+                noKey: noKey,
+                showFormat: showFormat,
+                showStreams: showStreams,
+                showChapters: resolvedChapters,
+                showPackets: resolvedPackets,
+                showFrames: resolvedFrames,
+                countFrames: countFrames,
+                countPackets: countPackets,
+                selectStreams: selectStreams,
+                showEntries: showEntries,
+                readIntervals: readIntervals,
+                logLevel: logLevel
+            ))
     }
 
     private static func parseShowEntries(_ raw: String) -> [String: Set<String>] {
@@ -756,7 +773,8 @@ public enum CLIParser {
                 shortest = true
             case "-movflags":
                 let val = try nextValue(arg, index: &idx).lowercased()
-                let tokens = val.replacingOccurrences(of: "+", with: " ").split(separator: " ").map(String.init)
+                let tokens = val.replacingOccurrences(of: "+", with: " ").split(separator: " ").map(
+                    String.init)
                 for tok in tokens {
                     switch tok {
                     case "faststart": optimizeForNetworkUse = true
@@ -773,7 +791,8 @@ public enum CLIParser {
             case "-hls_segment_type":
                 let val = try nextValue(arg, index: &idx).lowercased()
                 guard val == "mpegts" || val == "fmp4" else {
-                    throw FFmpegError.unsupportedOption("-hls_segment_type '\(val)' (expected mpegts or fmp4)")
+                    throw FFmpegError.unsupportedOption(
+                        "-hls_segment_type '\(val)' (expected mpegts or fmp4)")
                 }
                 hlsSegmentType = val
             case "-hls_list_size":
@@ -813,7 +832,8 @@ public enum CLIParser {
                 }
             case "-tune":
                 let val = try nextValue(arg, index: &idx)
-                throw FFmpegError.unsupportedOption("-tune '\(val)' is not supported by VideoToolbox backend.")
+                throw FFmpegError.unsupportedOption(
+                    "-tune '\(val)' is not supported by VideoToolbox backend.")
             case "-colorspace", "-color_primaries":
                 let val = try nextValue(arg, index: &idx)
                 guard let cs = VideoColorMatrix(ffmpegValue: val) else {
@@ -914,17 +934,18 @@ public enum CLIParser {
                 if listDevices && pendingFormat == "avfoundation" {
                     return .listCaptureDevices
                 }
-                inputs.append(InputSpec(
-                    path: val,
-                    format: pendingFormat,
-                    pixelFormat: pendingPixelFormat,
-                    dimensions: pendingDimensions,
-                    frameRate: pendingFrameRate,
-                    startTimeSeconds: pendingStartTime,
-                    durationSeconds: pendingDuration,
-                    streamLoop: pendingStreamLoop,
-                    startNumber: pendingStartNumber
-                ))
+                inputs.append(
+                    InputSpec(
+                        path: val,
+                        format: pendingFormat,
+                        pixelFormat: pendingPixelFormat,
+                        dimensions: pendingDimensions,
+                        frameRate: pendingFrameRate,
+                        startTimeSeconds: pendingStartTime,
+                        durationSeconds: pendingDuration,
+                        streamLoop: pendingStreamLoop,
+                        startNumber: pendingStartNumber
+                    ))
                 pendingFormat = nil
                 pendingPixelFormat = nil
                 pendingDimensions = nil
@@ -1009,7 +1030,9 @@ public enum CLIParser {
                     throw FFmpegError.unsupportedOption(arg)
                 }
                 guard outputPath == nil else {
-                    throw FFmpegError.invalidArguments("Unexpected extra positional argument '\(arg)' (output '\(outputPath ?? "")' already set).")
+                    throw FFmpegError.invalidArguments(
+                        "Unexpected extra positional argument '\(arg)' (output '\(outputPath ?? "")' already set)."
+                    )
                 }
                 outputPath = arg
             }
@@ -1106,9 +1129,10 @@ public enum CLIParser {
         }
         let parts = text.split(separator: "/")
         guard parts.count == 2,
-              let num = Double(parts[0]),
-              let den = Double(parts[1]),
-              den != 0 else {
+            let num = Double(parts[0]),
+            let den = Double(parts[1]),
+            den != 0
+        else {
             return nil
         }
         return num / den

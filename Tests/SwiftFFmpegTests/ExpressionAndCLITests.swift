@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import SwiftFFmpegCore
 
 @Suite("Filter Expressions, Tokenizer & Strict CLI Parsing")
@@ -19,22 +20,27 @@ struct ExpressionAndCLITests {
         #expect(kv["w"] == "if(gt(iw,640),640,iw)")
         #expect(kv["h"] == "-2")
 
-        let chains = FilterGraphTokenizer.splitTopLevel("[0:v]scale=32:24[v0];[v0][1:v]overlay=x=min(10,W-w):enable='between(t,0,2)'", delimiter: ";")
+        let chains = FilterGraphTokenizer.splitTopLevel(
+            "[0:v]scale=32:24[v0];[v0][1:v]overlay=x=min(10,W-w):enable='between(t,0,2)'", delimiter: ";")
         #expect(chains.count == 2)
     }
 
     @Test("FilterExprEvaluator evaluates math, conditionals, overlay & video variables")
     func expressionEvaluation() throws {
-        let vCtx = FilterExpr.Context.videoFilter(inWidth: 1280, inHeight: 720, outWidth: 640, outHeight: 360, timeSeconds: 1.5, frameIndex: 45)
+        let vCtx = FilterExpr.Context.videoFilter(
+            inWidth: 1280, inHeight: 720, outWidth: 640, outHeight: 360, timeSeconds: 1.5, frameIndex: 45)
         #expect(try FilterExprEvaluator.evaluate("iw/2", in: vCtx) == 640.0)
         #expect(try FilterExprEvaluator.evaluate("(iw-ow)/2", in: vCtx) == 320.0)
-        #expect(try FilterExprEvaluator.evaluate("if(gt(iw,1000),clip(ih*0.5,100,500),ih)", in: vCtx) == 360.0)
+        #expect(
+            try FilterExprEvaluator.evaluate("if(gt(iw,1000),clip(ih*0.5,100,500),ih)", in: vCtx) == 360.0
+        )
         #expect(try FilterExprEvaluator.evaluate("between(t,1.0,2.0)", in: vCtx) == 1.0)
         #expect(try FilterExprEvaluator.evaluate("between(t,2.0,3.0)", in: vCtx) == 0.0)
         #expect(try FilterExprEvaluator.evaluate("isnan(1/0)", in: vCtx) == 1.0)
         #expect(try abs(FilterExprEvaluator.evaluate("sin(pi/2)", in: vCtx) - 1.0) < 1e-6)
 
-        let oCtx = FilterExpr.Context.overlay(mainWidth: 640, mainHeight: 480, overlayWidth: 80, overlayHeight: 40, timeSeconds: 0.5)
+        let oCtx = FilterExpr.Context.overlay(
+            mainWidth: 640, mainHeight: 480, overlayWidth: 80, overlayHeight: 40, timeSeconds: 0.5)
         #expect(try FilterExprEvaluator.evaluate("W-w-10", in: oCtx) == 550.0)
         #expect(try FilterExprEvaluator.evaluate("H-h-20", in: oCtx) == 420.0)
     }
@@ -61,7 +67,7 @@ struct ExpressionAndCLITests {
             "-movflags", "frag_keyframe+empty_moov", "-hls_segment_type", "fmp4", "-hls_list_size", "5",
             "-shortest", "out.mp4",
         ])
-        guard case let .transcode(job) = cmd else {
+        guard case .transcode(let job) = cmd else {
             Issue.record("Expected transcode command")
             return
         }
@@ -77,7 +83,9 @@ struct ExpressionAndCLITests {
         #expect(job.shortest == true)
 
         #expect(throws: FFmpegError.self) {
-            _ = try CLIParser.parse(arguments: ["swift-ffmpeg", "-totally_unknown_flag", "in.mp4", "out.mp4"])
+            _ = try CLIParser.parse(arguments: [
+                "swift-ffmpeg", "-totally_unknown_flag", "in.mp4", "out.mp4",
+            ])
         }
         #expect(throws: FFmpegError.self) {
             _ = try CLIParser.parse(arguments: ["swift-ffmpeg", "-i", "in.mp4", "out1.mp4", "out2.mp4"])
@@ -90,7 +98,7 @@ struct ExpressionAndCLITests {
             "ffprobe", "-show_packets", "-show_frames", "-count_packets", "-count_frames",
             "-read_intervals", "0%+1.5", "in.mp4",
         ])
-        guard case let .probe(pOpts) = probeCmd else {
+        guard case .probe(let pOpts) = probeCmd else {
             Issue.record("Expected probe command")
             return
         }

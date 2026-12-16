@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 
 public struct MediaProbe: Encodable, Sendable {
+    // swift-format-ignore: AlwaysUseLowerCamelCase
     public struct Format: Encodable, Sendable {
         public let filename: String
         public let nb_streams: Int
@@ -38,6 +39,7 @@ public struct MediaProbe: Encodable, Sendable {
         }
     }
 
+    // swift-format-ignore: AlwaysUseLowerCamelCase
     public struct Stream: Encodable, Sendable {
         public let index: Int
         public let id: String
@@ -111,6 +113,7 @@ public struct MediaProbe: Encodable, Sendable {
         }
     }
 
+    // swift-format-ignore: AlwaysUseLowerCamelCase
     public struct Chapter: Encodable, Sendable {
         public let id: Int
         public let start_time: String?
@@ -118,6 +121,7 @@ public struct MediaProbe: Encodable, Sendable {
         public let tags: [String: String]?
     }
 
+    // swift-format-ignore: AlwaysUseLowerCamelCase
     public struct Packet: Encodable, Sendable {
         public let codec_type: String
         public let stream_index: Int
@@ -130,6 +134,7 @@ public struct MediaProbe: Encodable, Sendable {
         public let flags: String
     }
 
+    // swift-format-ignore: AlwaysUseLowerCamelCase
     public struct Frame: Encodable, Sendable {
         public let media_type: String
         public let stream_index: Int
@@ -172,7 +177,8 @@ public struct MediaProbe: Encodable, Sendable {
             resolvedPath = s.url.path(percentEncoded: false)
         }
 
-        let needsPacketOrFrameInspection = options.showPackets || options.showFrames || options.countPackets || options.countFrames
+        let needsPacketOrFrameInspection =
+            options.showPackets || options.showFrames || options.countPackets || options.countFrames
         let full = try await inspectResolved(
             path: resolvedPath,
             displayPath: options.path,
@@ -191,12 +197,20 @@ public struct MediaProbe: Encodable, Sendable {
             filteredStreams = nil
         }
 
-        let allowedIndices = Set((options.selectStreams.map { select(streams: full.streams ?? [], specifier: $0) } ?? (full.streams ?? [])).map(\.index))
-        let filteredPackets: [Packet]? = options.showPackets
-            ? (full.packets ?? []).filter { options.selectStreams == nil || allowedIndices.contains($0.stream_index) }
+        let allowedIndices = Set(
+            (options.selectStreams.map { select(streams: full.streams ?? [], specifier: $0) }
+                ?? (full.streams ?? [])).map(\.index))
+        let filteredPackets: [Packet]? =
+            options.showPackets
+            ? (full.packets ?? []).filter {
+                options.selectStreams == nil || allowedIndices.contains($0.stream_index)
+            }
             : nil
-        let filteredFrames: [Frame]? = options.showFrames
-            ? (full.frames ?? []).filter { options.selectStreams == nil || allowedIndices.contains($0.stream_index) }
+        let filteredFrames: [Frame]? =
+            options.showFrames
+            ? (full.frames ?? []).filter {
+                options.selectStreams == nil || allowedIndices.contains($0.stream_index)
+            }
             : nil
 
         return MediaProbe(
@@ -252,12 +266,17 @@ public struct MediaProbe: Encodable, Sendable {
 
         let ext = (url.pathExtension.isEmpty ? (sniffedExt ?? "") : url.pathExtension).lowercased()
 
-        if ["gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic"].contains(ext),
-           let imageProbe = inspectImage(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
+        if ["gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic"]
+            .contains(ext),
+            let imageProbe = inspectImage(
+                url: url, displayPath: displayPath, fileSize: fileSize, ext: ext)
+        {
             return imageProbe
         }
         if ["srt", "vtt", "ass", "ssa"].contains(ext),
-           let subProbe = try? inspectSubtitleFile(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
+            let subProbe = try? inspectSubtitleFile(
+                url: url, displayPath: displayPath, fileSize: fileSize, ext: ext)
+        {
             return subProbe
         }
 
@@ -274,24 +293,27 @@ public struct MediaProbe: Encodable, Sendable {
                     if !matchesIntervals(timeSeconds: tSec, intervals: intervals) { continue }
                     pktCounts[sIdx, default: 0] += 1
                     if collectPackets {
-                        let codecTypeStr = (base.streams?.first(where: { $0.index == sIdx })?.codec_type) ?? "unknown"
-                        mkvPackets.append(Packet(
-                            codec_type: codecTypeStr,
-                            stream_index: sIdx,
-                            pts: Int64(p.ptsMillis),
-                            pts_time: decimal(tSec, places: 6),
-                            dts: Int64(p.ptsMillis),
-                            dts_time: decimal(tSec, places: 6),
-                            duration_time: p.durationMillis.map { decimal(Double($0) / 1000.0, places: 6) },
-                            size: "\(p.payload.count)",
-                            flags: p.isKeyframe ? "K__" : "___"
-                        ))
+                        let codecTypeStr =
+                            (base.streams?.first(where: { $0.index == sIdx })?.codec_type) ?? "unknown"
+                        mkvPackets.append(
+                            Packet(
+                                codec_type: codecTypeStr,
+                                stream_index: sIdx,
+                                pts: Int64(p.ptsMillis),
+                                pts_time: decimal(tSec, places: 6),
+                                dts: Int64(p.ptsMillis),
+                                dts_time: decimal(tSec, places: 6),
+                                duration_time: p.durationMillis.map { decimal(Double($0) / 1000.0, places: 6) },
+                                size: "\(p.payload.count)",
+                                flags: p.isKeyframe ? "K__" : "___"
+                            ))
                     }
                 }
                 let updatedStreams = base.streams?.map { s in
                     Stream(
                         index: s.index, id: s.id, codec_name: s.codec_name, codec_long_name: s.codec_long_name,
-                        codec_type: s.codec_type, codec_tag_string: s.codec_tag_string, media_subtype: s.media_subtype,
+                        codec_type: s.codec_type, codec_tag_string: s.codec_tag_string,
+                        media_subtype: s.media_subtype,
                         width: s.width, height: s.height, pix_fmt: s.pix_fmt,
                         r_frame_rate: s.r_frame_rate, avg_frame_rate: s.avg_frame_rate,
                         start_time: s.start_time, duration: s.duration, bit_rate: s.bit_rate,
@@ -326,8 +348,11 @@ public struct MediaProbe: Encodable, Sendable {
         var assetURL = url
         if url.isFileURL && url.pathExtension.isEmpty && !ext.isEmpty {
             let dir = FileManager.default.temporaryDirectory
-                .appending(component: "swift-ffmpeg-probe-" + UUID().uuidString, directoryHint: .isDirectory)
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)) != nil {
+                .appending(
+                    component: "swift-ffmpeg-probe-" + UUID().uuidString, directoryHint: .isDirectory)
+            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false))
+                != nil
+            {
                 let link = dir.appending(component: "input.\(ext)")
                 if (try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)) != nil {
                     tempSymlinkDir = dir
@@ -354,12 +379,14 @@ public struct MediaProbe: Encodable, Sendable {
         if collectPackets || collectFrames {
             let intervals = parseReadIntervals(readIntervals)
             if collectPackets {
-                let (pkts, counts) = try await inspectAVPackets(asset: asset, tracks: tracks, intervals: intervals)
+                let (pkts, counts) = try await inspectAVPackets(
+                    asset: asset, tracks: tracks, intervals: intervals)
                 collectedPackets = pkts
                 packetCounts = counts
             }
             if collectFrames {
-                let (frms, counts) = try await inspectAVFrames(asset: asset, tracks: tracks, intervals: intervals)
+                let (frms, counts) = try await inspectAVFrames(
+                    asset: asset, tracks: tracks, intervals: intervals)
                 collectedFrames = frms
                 frameCounts = counts
             }
@@ -382,10 +409,12 @@ public struct MediaProbe: Encodable, Sendable {
             let subtypeCode = description.map(CMFormatDescriptionGetMediaSubType)
             let fourCCString = subtypeCode.flatMap(fourCC)
 
-            let dimensions = mediaType == .video
+            let dimensions =
+                mediaType == .video
                 ? description.map(CMVideoFormatDescriptionGetDimensions)
                 : nil
-            let audioASBD = mediaType == .audio
+            let audioASBD =
+                mediaType == .audio
                 ? description.flatMap(CMAudioFormatDescriptionGetStreamBasicDescription)?.pointee
                 : nil
 
@@ -395,45 +424,48 @@ public struct MediaProbe: Encodable, Sendable {
                 asbd: audioASBD
             )
 
-            let fpsString = (mediaType == .video && nominalFPS > 0)
+            let fpsString =
+                (mediaType == .video && nominalFPS > 0)
                 ? formatFrameRate(Double(nominalFPS))
                 : nil
 
             let streamBitRate = dataRate > 0 ? String(Int(dataRate.rounded())) : nil
             let trackTags = await extractTags(from: trackMetadata)
 
-            streams.append(Stream(
-                index: index,
-                id: "0x" + String(UInt32(bitPattern: track.trackID), radix: 16),
-                codec_name: codecDetails.name,
-                codec_long_name: codecDetails.longName,
-                codec_type: codecType(mediaType),
-                codec_tag_string: fourCCString,
-                media_subtype: fourCCString,
-                width: dimensions?.width,
-                height: dimensions?.height,
-                pix_fmt: mediaType == .video ? inferPixelFormat(fourCC: fourCCString) : nil,
-                r_frame_rate: fpsString,
-                avg_frame_rate: fpsString,
-                start_time: seconds(timeRange.start),
-                duration: seconds(timeRange.duration),
-                bit_rate: streamBitRate,
-                sample_fmt: audioASBD.map(inferSampleFormat),
-                sample_rate: audioASBD.map { decimal($0.mSampleRate, places: 0) },
-                channels: audioASBD?.mChannelsPerFrame,
-                bits_per_sample: audioASBD.flatMap { $0.mBitsPerChannel > 0 ? $0.mBitsPerChannel : nil },
-                nb_read_frames: collectFrames ? "\(frameCounts[index] ?? 0)" : nil,
-                nb_read_packets: collectPackets ? "\(packetCounts[index] ?? 0)" : nil,
-                tags: trackTags.isEmpty ? nil : trackTags
-            ))
+            streams.append(
+                Stream(
+                    index: index,
+                    id: "0x" + String(UInt32(bitPattern: track.trackID), radix: 16),
+                    codec_name: codecDetails.name,
+                    codec_long_name: codecDetails.longName,
+                    codec_type: codecType(mediaType),
+                    codec_tag_string: fourCCString,
+                    media_subtype: fourCCString,
+                    width: dimensions?.width,
+                    height: dimensions?.height,
+                    pix_fmt: mediaType == .video ? inferPixelFormat(fourCC: fourCCString) : nil,
+                    r_frame_rate: fpsString,
+                    avg_frame_rate: fpsString,
+                    start_time: seconds(timeRange.start),
+                    duration: seconds(timeRange.duration),
+                    bit_rate: streamBitRate,
+                    sample_fmt: audioASBD.map(inferSampleFormat),
+                    sample_rate: audioASBD.map { decimal($0.mSampleRate, places: 0) },
+                    channels: audioASBD?.mChannelsPerFrame,
+                    bits_per_sample: audioASBD.flatMap { $0.mBitsPerChannel > 0 ? $0.mBitsPerChannel : nil },
+                    nb_read_frames: collectFrames ? "\(frameCounts[index] ?? 0)" : nil,
+                    nb_read_packets: collectPackets ? "\(packetCounts[index] ?? 0)" : nil,
+                    tags: trackTags.isEmpty ? nil : trackTags
+                ))
         }
 
         let durationSeconds = duration.seconds
-        let bitRateString: String? = if let size = fileSize, durationSeconds.isFinite, durationSeconds > 0 {
-            String(Int((Double(size) * 8.0 / durationSeconds).rounded()))
-        } else {
-            nil
-        }
+        let bitRateString: String? =
+            if let size = fileSize, durationSeconds.isFinite, durationSeconds > 0 {
+                String(Int((Double(size) * 8.0 / durationSeconds).rounded()))
+            } else {
+                nil
+            }
 
         let formatInfo = containerFormatInfo(for: ext)
         let formatTags = await extractTags(from: commonMetadata)
@@ -476,7 +508,8 @@ public struct MediaProbe: Encodable, Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let rawData = try encoder.encode(self)
         guard !showEntries.isEmpty,
-              var root = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            var root = try JSONSerialization.jsonObject(with: rawData) as? [String: Any]
+        else {
             return String(decoding: rawData, as: UTF8.self) + "\n"
         }
 
@@ -503,7 +536,8 @@ public struct MediaProbe: Encodable, Sendable {
             root["frames"] = frms.map { filterDict($0, section: "frame") }
         }
 
-        let filteredData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let filteredData = try JSONSerialization.data(
+            withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         return String(decoding: filteredData, as: UTF8.self) + "\n"
     }
 
@@ -647,7 +681,8 @@ public struct MediaProbe: Encodable, Sendable {
     private static func parseReadIntervals(_ raw: String?) -> [ReadInterval] {
         guard let raw, !raw.isEmpty else { return [] }
         return raw.split(separator: ",").map { item in
-            let parts = item.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let parts = item.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).map(
+                String.init)
             let start = parts.first.flatMap { $0.isEmpty ? nil : CLIParser.parseTimestamp($0) }
             var end: Double?
             if parts.count == 2 {
@@ -677,7 +712,11 @@ public struct MediaProbe: Encodable, Sendable {
         intervals: [ReadInterval]
     ) async throws -> ([Packet], [Int: Int]) {
         let reader = try AVAssetReader(asset: asset)
-        var outputs: [(Int, String, AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>)] = []
+        var outputs:
+            [(
+                Int, String,
+                AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>
+            )] = []
         for (idx, track) in tracks.enumerated() {
             let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             outputs.append((idx, codecType(track.mediaType), reader.outputProvider(for: out)))
@@ -699,24 +738,27 @@ public struct MediaProbe: Encodable, Sendable {
                 sample.withUnsafeSampleBuffer { cmBuf in
                     sizeBytes = CMSampleBufferGetTotalSampleSize(cmBuf)
                     dts = CMSampleBufferGetDecodeTimeStamp(cmBuf)
-                    if let arr = CMSampleBufferGetSampleAttachmentsArray(cmBuf, createIfNecessary: false) as? [[CFString: Any]],
-                       let first = arr.first,
-                       let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+                    if let arr = CMSampleBufferGetSampleAttachmentsArray(cmBuf, createIfNecessary: false)
+                        as? [[CFString: Any]],
+                        let first = arr.first,
+                        let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool
+                    {
                         isSync = !notSync
                     }
                 }
                 let dur = sample.duration
-                packets.append(Packet(
-                    codec_type: cType,
-                    stream_index: idx,
-                    pts: pts.isValid ? pts.value : nil,
-                    pts_time: seconds(pts),
-                    dts: dts.isValid ? dts.value : nil,
-                    dts_time: dts.isValid ? seconds(dts) : seconds(pts),
-                    duration_time: dur.isValid ? seconds(dur) : nil,
-                    size: "\(sizeBytes)",
-                    flags: isSync ? "K__" : "___"
-                ))
+                packets.append(
+                    Packet(
+                        codec_type: cType,
+                        stream_index: idx,
+                        pts: pts.isValid ? pts.value : nil,
+                        pts_time: seconds(pts),
+                        dts: dts.isValid ? dts.value : nil,
+                        dts_time: dts.isValid ? seconds(dts) : seconds(pts),
+                        duration_time: dur.isValid ? seconds(dur) : nil,
+                        size: "\(sizeBytes)",
+                        flags: isSync ? "K__" : "___"
+                    ))
             }
         }
         try AssetReaderGuard.verifyCompleted(reader, context: "packet inspection")
@@ -729,13 +771,18 @@ public struct MediaProbe: Encodable, Sendable {
         intervals: [ReadInterval]
     ) async throws -> ([Frame], [Int: Int]) {
         let reader = try AVAssetReader(asset: asset)
-        var outputs: [(Int, AVMediaType, AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>)] = []
+        var outputs:
+            [(
+                Int, AVMediaType,
+                AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>
+            )] = []
         for (idx, track) in tracks.enumerated() {
-            let settings: [String: any Sendable]? = switch track.mediaType {
-            case .video: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-            case .audio: [AVFormatIDKey: kAudioFormatLinearPCM]
-            default: nil
-            }
+            let settings: [String: any Sendable]? =
+                switch track.mediaType {
+                case .video: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                case .audio: [AVFormatIDKey: kAudioFormatLinearPCM]
+                default: nil
+                }
             let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
             outputs.append((idx, track.mediaType, reader.outputProvider(for: out)))
         }
@@ -761,16 +808,17 @@ public struct MediaProbe: Encodable, Sendable {
                         nbSamples = CMSampleBufferGetNumSamples(cmBuf)
                     }
                 }
-                frames.append(Frame(
-                    media_type: codecType(mType),
-                    stream_index: idx,
-                    key_frame: mType == .video ? 1 : 1,
-                    pkt_pts_time: seconds(pts),
-                    pkt_duration_time: sample.duration.isValid ? seconds(sample.duration) : nil,
-                    width: width,
-                    height: height,
-                    nb_samples: nbSamples
-                ))
+                frames.append(
+                    Frame(
+                        media_type: codecType(mType),
+                        stream_index: idx,
+                        key_frame: mType == .video ? 1 : 1,
+                        pkt_pts_time: seconds(pts),
+                        pkt_duration_time: sample.duration.isValid ? seconds(sample.duration) : nil,
+                        width: width,
+                        height: height,
+                        nb_samples: nbSamples
+                    ))
             }
         }
         try AssetReaderGuard.verifyCompleted(reader, context: "frame inspection")
@@ -779,9 +827,12 @@ public struct MediaProbe: Encodable, Sendable {
 
     // MARK: - Non-AVFoundation Probing
 
-    private static func inspectImage(url: URL, displayPath: String, fileSize: Int?, ext: String) -> MediaProbe? {
+    private static func inspectImage(url: URL, displayPath: String, fileSize: Int?, ext: String)
+        -> MediaProbe?
+    {
         if ["ppm", "pgm", "pam"].contains(ext),
-           let netpbm = try? NetpbmImage.inspectHeader(url: url) {
+            let netpbm = try? NetpbmImage.inspectHeader(url: url)
+        {
             let stream = Stream(
                 index: 0, id: "0x0",
                 codec_name: ext, codec_long_name: "Netpbm \(ext.uppercased())",
@@ -808,9 +859,10 @@ public struct MediaProbe: Encodable, Sendable {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let frameCount = CGImageSourceGetCount(source)
         guard frameCount > 0,
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let w = props[kCGImagePropertyPixelWidth] as? Int,
+            let h = props[kCGImagePropertyPixelHeight] as? Int
+        else {
             return nil
         }
 
@@ -819,14 +871,17 @@ public struct MediaProbe: Encodable, Sendable {
             for i in 0..<frameCount {
                 let p = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
                 let gifDict = p?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-                let delay = (gifDict?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+                let delay =
+                    (gifDict?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
                     ?? (gifDict?[kCGImagePropertyGIFDelayTime] as? Double)
                     ?? 0.1
                 totalDuration += max(0.02, delay)
             }
         }
         let durStr = totalDuration > 0 ? decimal(totalDuration, places: 6) : "0.040000"
-        let fps = (totalDuration > 0 && frameCount > 1) ? formatFrameRate(Double(frameCount) / totalDuration) : "25/1"
+        let fps =
+            (totalDuration > 0 && frameCount > 1)
+            ? formatFrameRate(Double(frameCount) / totalDuration) : "25/1"
 
         let stream = Stream(
             index: 0, id: "0x0",
@@ -851,7 +906,9 @@ public struct MediaProbe: Encodable, Sendable {
         )
     }
 
-    private static func inspectSubtitleFile(url: URL, displayPath: String, fileSize: Int?, ext: String) throws -> MediaProbe {
+    private static func inspectSubtitleFile(
+        url: URL, displayPath: String, fileSize: Int?, ext: String
+    ) throws -> MediaProbe {
         let cues = try SubtitleDocument.parse(url: url)
         let lastEnd = cues.map(\.endSeconds).max() ?? 0.0
         let durStr = decimal(lastEnd, places: 6)
@@ -880,8 +937,9 @@ public struct MediaProbe: Encodable, Sendable {
 
     private static func extractChapters(from asset: AVURLAsset) async -> [Chapter] {
         guard let locales = try? await asset.load(.availableChapterLocales),
-              let firstLocale = locales.first,
-              let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: firstLocale) else {
+            let firstLocale = locales.first,
+            let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: firstLocale)
+        else {
             return []
         }
         var result: [Chapter] = []
@@ -889,12 +947,13 @@ public struct MediaProbe: Encodable, Sendable {
             let start = group.timeRange.start
             let end = group.timeRange.start + group.timeRange.duration
             let tags = await extractTags(from: group.items)
-            result.append(Chapter(
-                id: idx,
-                start_time: seconds(start),
-                end_time: seconds(end),
-                tags: tags.isEmpty ? nil : tags
-            ))
+            result.append(
+                Chapter(
+                    id: idx,
+                    start_time: seconds(start),
+                    end_time: seconds(end),
+                    tags: tags.isEmpty ? nil : tags
+                ))
         }
         return result
     }
@@ -902,13 +961,14 @@ public struct MediaProbe: Encodable, Sendable {
     private static func select(streams: [Stream], specifier: String) -> [Stream] {
         let parts = specifier.split(separator: ":", maxSplits: 1)
         let typeChar = parts.first.map(String.init) ?? ""
-        let targetType: String? = switch typeChar {
-        case "v": "video"
-        case "a": "audio"
-        case "s": "subtitle"
-        case "d": "data"
-        default: nil
-        }
+        let targetType: String? =
+            switch typeChar {
+            case "v": "video"
+            case "a": "audio"
+            case "s": "subtitle"
+            case "d": "data"
+            default: nil
+            }
         let filtered = targetType.map { t in streams.filter { $0.codec_type == t } } ?? streams
         if parts.count == 2, let idx = Int(parts[1]) {
             return idx < filtered.count ? [filtered[idx]] : []
@@ -967,7 +1027,8 @@ public struct MediaProbe: Encodable, Sendable {
         switch tag {
         case "avc1", "avc3": return ("h264", "H.264 / AVC / MPEG-4 AVC")
         case "hvc1", "hev1": return ("hevc", "H.265 / HEVC (High Efficiency Video Coding)")
-        case "ap4h", "apch", "apcn", "apcs", "apco", "ap4x": return ("prores", "Apple ProRes (iCodec Pro)")
+        case "ap4h", "apch", "apcn", "apcs", "apco", "ap4x":
+            return ("prores", "Apple ProRes (iCodec Pro)")
         case "av01": return ("av1", "Alliance for Open Media AV1")
         case "mp4v": return ("mpeg4", "MPEG-4 part 2")
         case "jpeg", "mjpa", "mjpb", "dmb1": return ("mjpeg", "Motion JPEG")
@@ -993,7 +1054,9 @@ public struct MediaProbe: Encodable, Sendable {
         }
     }
 
-    private static func pcmCodecName(asbd: AudioStreamBasicDescription, tag: String?) -> (String, String) {
+    private static func pcmCodecName(asbd: AudioStreamBasicDescription, tag: String?) -> (
+        String, String
+    ) {
         let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
         let isBigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0 || tag == "twos"
         let isSigned = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
@@ -1054,7 +1117,9 @@ public struct MediaProbe: Encodable, Sendable {
         return "\(Int((fps * 1000).rounded()))/1000"
     }
 
-    private static func containerFormatInfo(for pathExtension: String) -> (name: String, longName: String) {
+    private static func containerFormatInfo(for pathExtension: String) -> (
+        name: String, longName: String
+    ) {
         switch pathExtension.lowercased() {
         case "mov", "mp4", "m4a", "m4v", "3gp":
             return ("mov,mp4,m4a,3gp,3g2,mj2", "QuickTime / MOV")
@@ -1069,7 +1134,9 @@ public struct MediaProbe: Encodable, Sendable {
         case "mp3":
             return ("mp3", "MP2/3 (MPEG audio layer 2/3)")
         default:
-            return (pathExtension.isEmpty ? "unknown" : pathExtension.lowercased(), "Apple AVFoundation Media")
+            return (
+                pathExtension.isEmpty ? "unknown" : pathExtension.lowercased(), "Apple AVFoundation Media"
+            )
         }
     }
 

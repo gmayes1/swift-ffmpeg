@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import SwiftFFmpegCore
 
 enum TestFixtures {
@@ -36,13 +37,16 @@ enum TestFixtures {
             "\(cwd)/.build/arm64-apple-macosx/debug/swift-ffmpeg",
             "\(cwd)/.build/debug/swift-ffmpeg",
             "\(cwd)/.build/release/swift-ffmpeg",
-            Bundle.main.bundleURL.deletingLastPathComponent().appending(component: "swift-ffmpeg").path(percentEncoded: false),
+            Bundle.main.bundleURL.deletingLastPathComponent().appending(component: "swift-ffmpeg").path(
+                percentEncoded: false),
         ]
         for path in candidates where fileManager.isExecutableFile(atPath: path) {
             return path
         }
         if let arg0 = ProcessInfo.processInfo.arguments.first {
-            let sibling = URL(filePath: arg0).deletingLastPathComponent().appending(component: "swift-ffmpeg").path(percentEncoded: false)
+            let sibling = URL(filePath: arg0).deletingLastPathComponent().appending(
+                component: "swift-ffmpeg"
+            ).path(percentEncoded: false)
             if fileManager.isExecutableFile(atPath: sibling) {
                 return sibling
             }

@@ -34,7 +34,9 @@ public enum MpegTSContainer {
         for s in summaries where s.codecType == "video" {
             if let pes = parsed.pesByPID[s.pid]?.first {
                 let nalus = splitAnnexBNALUs(pes.payload)
-                if let desc = try? buildVideoFormatDescriptionFromAnnexB(streamType: s.streamType, nalus: nalus) {
+                if let desc = try? buildVideoFormatDescriptionFromAnnexB(
+                    streamType: s.streamType, nalus: nalus)
+                {
                     videoDims = CMVideoFormatDescriptionGetDimensions(desc)
                     break
                 }
@@ -42,7 +44,8 @@ public enum MpegTSContainer {
         }
         for s in summaries where s.codecType == "audio" && s.codecName == "aac" {
             if let pes = parsed.pesByPID[s.pid]?.first,
-               let parsedADTS = parseADTSHeader(pes.payload) {
+                let parsedADTS = parseADTSHeader(pes.payload)
+            {
                 audioSampleRate = parsedADTS.sampleRate
                 audioChannels = parsedADTS.channels
                 break
@@ -99,40 +102,56 @@ public enum MpegTSContainer {
         let outExt = Capabilities.normalizeFormatAlias(
             job.outputFormat ?? URL(filePath: job.outputPath).pathExtension
         )
-        let destination = try OutputStaging.prepareDestination(
-            path: job.outputPath,
-            overwrite: job.overwriteExisting,
-            allowPipe: false
-        ) ?? URL(filePath: job.outputPath)
+        let destination =
+            try OutputStaging.prepareDestination(
+                path: job.outputPath,
+                overwrite: job.overwriteExisting,
+                allowPipe: false
+            ) ?? URL(filePath: job.outputPath)
 
-        let data = try Data(contentsOf: RemuxPipeline.makeAssetURL(from: job.inputPath), options: .mappedIfSafe)
+        let data = try Data(
+            contentsOf: RemuxPipeline.makeAssetURL(from: job.inputPath), options: .mappedIfSafe)
         let ts = try parseTransportStream(data: data, includePayloads: true, maxPESPerPID: Int.max)
         guard !ts.summaries.isEmpty else {
             throw FFmpegError.mediaFailure("No streams discovered in MPEG-TS input: \(job.inputPath)")
         }
 
         let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
-        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) {
+            staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
             MediaWriterConfig.applyMetadata(job.metadata, to: writer)
 
-            var videoWriter: (pid: UInt16, receiver: AVAssetWriterInput.SampleBufferReceiver, desc: CMVideoFormatDescription, nalLenSize: Int)?
-            var audioWriter: (pid: UInt16, receiver: AVAssetWriterInput.SampleBufferReceiver, desc: CMAudioFormatDescription, isADTS: Bool)?
+            var videoWriter:
+                (
+                    pid: UInt16, receiver: AVAssetWriterInput.SampleBufferReceiver,
+                    desc: CMVideoFormatDescription, nalLenSize: Int
+                )?
+            var audioWriter:
+                (
+                    pid: UInt16, receiver: AVAssetWriterInput.SampleBufferReceiver,
+                    desc: CMAudioFormatDescription, isADTS: Bool
+                )?
 
             for summary in ts.summaries {
                 if summary.codecType == "video" && !job.disableVideo && videoWriter == nil,
-                   let units = ts.pesByPID[summary.pid] {
+                    let units = ts.pesByPID[summary.pid]
+                {
                     var combinedNALUs: [Data] = []
                     for pes in units.prefix(8) {
                         combinedNALUs.append(contentsOf: splitAnnexBNALUs(pes.payload))
                     }
-                    if let desc = try buildVideoFormatDescriptionFromAnnexB(streamType: summary.streamType, nalus: combinedNALUs) {
-                        let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: desc)
+                    if let desc = try buildVideoFormatDescriptionFromAnnexB(
+                        streamType: summary.streamType, nalus: combinedNALUs)
+                    {
+                        let input = AVAssetWriterInput(
+                            mediaType: .video, outputSettings: nil, sourceFormatHint: desc)
                         videoWriter = (summary.pid, writer.inputReceiver(for: input), desc, 4)
                     }
                 } else if summary.codecType == "audio" && !job.disableAudio && audioWriter == nil,
-                          let units = ts.pesByPID[summary.pid],
-                          let firstPES = units.first {
+                    let units = ts.pesByPID[summary.pid],
+                    let firstPES = units.first
+                {
                     if summary.codecName == "aac", let adts = parseADTSHeader(firstPES.payload) {
                         var asbd = AudioStreamBasicDescription(
                             mSampleRate: Double(adts.sampleRate),
@@ -146,9 +165,14 @@ public enum MpegTSContainer {
                             mReserved: 0
                         )
                         var desc: CMAudioFormatDescription?
-                        if CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &desc) == noErr,
-                           let desc {
-                            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: desc)
+                        if CMAudioFormatDescriptionCreate(
+                            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+                            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &desc)
+                            == noErr,
+                            let desc
+                        {
+                            let input = AVAssetWriterInput(
+                                mediaType: .audio, outputSettings: nil, sourceFormatHint: desc)
                             audioWriter = (summary.pid, writer.inputReceiver(for: input), desc, true)
                         }
                     }
@@ -170,7 +194,10 @@ public enum MpegTSContainer {
                 var lastDTS: UInt64 = 0
                 for (i, pes) in units.enumerated() {
                     let nalus = splitAnnexBNALUs(pes.payload)
-                    let vclNALUs = nalus.filter { !isParameterSetNALU($0, isHEVC: ts.summaries.first(where: { $0.pid == vw.pid })?.codecName == "hevc") }
+                    let vclNALUs = nalus.filter {
+                        !isParameterSetNALU(
+                            $0, isHEVC: ts.summaries.first(where: { $0.pid == vw.pid })?.codecName == "hevc")
+                    }
                     guard !vclNALUs.isEmpty else { continue }
                     var avcc = Data()
                     for nalu in vclNALUs {
@@ -180,7 +207,10 @@ public enum MpegTSContainer {
                     }
                     let rawPTS = pes.pts90k ?? (lastDTS + 3600)
                     let relPTS = rawPTS >= basePTS90k ? (rawPTS - basePTS90k) : 0
-                    let nextPTS = (i + 1 < units.count ? units[i + 1].pts90k : nil).map { $0 >= basePTS90k ? ($0 - basePTS90k) : relPTS + 3000 } ?? (relPTS + 3000)
+                    let nextPTS =
+                        (i + 1 < units.count ? units[i + 1].pts90k : nil).map {
+                            $0 >= basePTS90k ? ($0 - basePTS90k) : relPTS + 3000
+                        } ?? (relPTS + 3000)
                     let dur90k = max(Int64(1500), Int64(nextPTS) - Int64(relPTS))
                     let dts = max(lastDTS + (i == 0 ? 0 : 1), min(relPTS, lastDTS + 3000))
                     lastDTS = dts
@@ -247,11 +277,12 @@ public enum MpegTSContainer {
     // MARK: - Single-Pass HLS (.ts & .fmp4)
 
     public static func muxHLS(job: TranscodeJob) async throws {
-        let playlistURL = try OutputStaging.prepareDestination(
-            path: job.outputPath,
-            overwrite: job.overwriteExisting,
-            allowPipe: false
-        ) ?? URL(filePath: job.outputPath)
+        let playlistURL =
+            try OutputStaging.prepareDestination(
+                path: job.outputPath,
+                overwrite: job.overwriteExisting,
+                allowPipe: false
+            ) ?? URL(filePath: job.outputPath)
         let dir = playlistURL.deletingLastPathComponent()
         let stem = playlistURL.deletingPathExtension().lastPathComponent
         let segDuration = max(0.5, job.hlsSegmentSeconds)
@@ -284,9 +315,9 @@ public enum MpegTSContainer {
 
         try await streamAssetAsTSWithBoundaries(inputPath: job.inputPath, job: job) { item in
             switch item {
-            case let .psiHeader(headerData):
+            case .psiHeader(let headerData):
                 psiHeaderBytes = headerData
-            case let .packet(tsData, ptsSeconds, isVideoSync):
+            case .packet(let tsData, let ptsSeconds, let isVideoSync):
                 let startSec = segmentStartSec ?? ptsSeconds
                 if segmentStartSec == nil {
                     segmentStartSec = ptsSeconds
@@ -346,7 +377,8 @@ public enum MpegTSContainer {
             "#EXT-X-MEDIA-SEQUENCE:0",
         ]
         for entry in entries {
-            m3u8.append(String(format: "#EXTINF:%.3f,", locale: Locale(identifier: "en_US_POSIX"), entry.duration))
+            m3u8.append(
+                String(format: "#EXTINF:%.3f,", locale: Locale(identifier: "en_US_POSIX"), entry.duration))
             m3u8.append(entry.name)
         }
         m3u8.append("#EXT-X-ENDLIST")
@@ -388,7 +420,9 @@ public enum MpegTSContainer {
                         let name = "\(stem)\(st.nextIndex).m4s"
                         try segmentData.write(to: dir.appending(component: name), options: .atomic)
                         let repDur = segmentReport?.trackReports.first?.duration.seconds
-                        let dur = (repDur?.isFinite == true && (repDur ?? 0) > 0) ? (repDur ?? defaultDuration) : defaultDuration
+                        let dur =
+                            (repDur?.isFinite == true && (repDur ?? 0) > 0)
+                            ? (repDur ?? defaultDuration) : defaultDuration
                         st.segments.append((name, dur))
                         st.nextIndex += 1
                     @unknown default:
@@ -409,7 +443,9 @@ public enum MpegTSContainer {
         segmentSeconds: Double,
         job: TranscodeJob
     ) async throws {
-        let asset = AVURLAsset(url: RemuxPipeline.makeAssetURL(from: inputPath), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let asset = AVURLAsset(
+            url: RemuxPipeline.makeAssetURL(from: inputPath),
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let tracks = try await asset.load(.tracks)
         let selected = try RemuxPipeline.selectTracks(
             from: tracks, maps: job.maps,
@@ -418,7 +454,10 @@ public enum MpegTSContainer {
         guard !selected.isEmpty else { throw FFmpegError.noMatchingStream(job.maps.first ?? "0") }
 
         let reader = try AVAssetReader(asset: asset)
-        if let range = try await RemuxPipeline.resolveTimeRange(asset: asset, start: job.startTimeSeconds, duration: job.durationSeconds, to: job.toTimeSeconds) {
+        if let range = try await RemuxPipeline.resolveTimeRange(
+            asset: asset, start: job.startTimeSeconds, duration: job.durationSeconds,
+            to: job.toTimeSeconds)
+        {
             reader.timeRange = range
         }
 
@@ -431,12 +470,17 @@ public enum MpegTSContainer {
         let delegate = HLSSegmentDelegate(dir: dir, stem: stem, defaultDuration: segmentSeconds)
         writer.delegate = delegate
 
-        var pumps: [(provider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>, receiver: AVAssetWriterInput.SampleBufferReceiver)] = []
+        var pumps:
+            [(
+                provider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>,
+                receiver: AVAssetWriterInput.SampleBufferReceiver
+            )] = []
         for track in selected {
             let desc = try await track.load(.formatDescriptions).first
             let readerOut = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             let provider = reader.outputProvider(for: readerOut)
-            let writerIn = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: desc)
+            let writerIn = AVAssetWriterInput(
+                mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: desc)
             pumps.append((provider, writer.inputReceiver(for: writerIn)))
         }
 
@@ -472,7 +516,8 @@ public enum MpegTSContainer {
             "#EXT-X-MAP:URI=\"init.mp4\"",
         ]
         for seg in segments {
-            m3u8.append(String(format: "#EXTINF:%.3f,", locale: Locale(identifier: "en_US_POSIX"), seg.duration))
+            m3u8.append(
+                String(format: "#EXTINF:%.3f,", locale: Locale(identifier: "en_US_POSIX"), seg.duration))
             m3u8.append(seg.name)
         }
         m3u8.append("#EXT-X-ENDLIST")
@@ -499,12 +544,12 @@ public enum MpegTSContainer {
         var sentPSI = false
         try await streamAssetAsTSWithBoundaries(inputPath: inputPath, job: job) { event in
             switch event {
-            case let .psiHeader(header):
+            case .psiHeader(let header):
                 if !sentPSI {
                     try emit(header)
                     sentPSI = true
                 }
-            case let .packet(data, _, _):
+            case .packet(let data, _, _):
                 try emit(data)
             }
         }
@@ -515,7 +560,9 @@ public enum MpegTSContainer {
         job: TranscodeJob,
         emit: (TSStreamEvent) throws -> Void
     ) async throws {
-        let asset = AVURLAsset(url: RemuxPipeline.makeAssetURL(from: inputPath), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let asset = AVURLAsset(
+            url: RemuxPipeline.makeAssetURL(from: inputPath),
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let tracks = try await asset.load(.tracks)
         let selected = try RemuxPipeline.selectTracks(
             from: tracks, maps: job.maps,
@@ -526,7 +573,10 @@ public enum MpegTSContainer {
         }
 
         let reader = try AVAssetReader(asset: asset)
-        if let range = try await RemuxPipeline.resolveTimeRange(asset: asset, start: job.startTimeSeconds, duration: job.durationSeconds, to: job.toTimeSeconds) {
+        if let range = try await RemuxPipeline.resolveTimeRange(
+            asset: asset, start: job.startTimeSeconds, duration: job.durationSeconds,
+            to: job.toTimeSeconds)
+        {
             reader.timeRange = range
         }
 
@@ -547,13 +597,19 @@ public enum MpegTSContainer {
                     if let desc {
                         var count = 0
                         var hdrLen: Int32 = 4
-                        CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(desc, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil, parameterSetCountOut: &count, nalUnitHeaderLengthOut: &hdrLen)
+                        CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                            desc, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                            parameterSetCountOut: &count, nalUnitHeaderLengthOut: &hdrLen)
                         nalHeaderLen = max(1, Int(hdrLen))
                         for i in 0..<count {
                             var ptr: UnsafePointer<UInt8>?
                             var size = 0
-                            if CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(desc, parameterSetIndex: i, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
-                               let ptr {
+                            if CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                                desc, parameterSetIndex: i, parameterSetPointerOut: &ptr,
+                                parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                                == noErr,
+                                let ptr
+                            {
                                 videoParams.append(Data(bytes: ptr, count: size))
                             }
                         }
@@ -563,13 +619,19 @@ public enum MpegTSContainer {
                     if let desc {
                         var count = 0
                         var hdrLen: Int32 = 4
-                        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil, parameterSetCountOut: &count, nalUnitHeaderLengthOut: &hdrLen)
+                        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                            desc, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                            parameterSetCountOut: &count, nalUnitHeaderLengthOut: &hdrLen)
                         nalHeaderLen = max(1, Int(hdrLen))
                         for i in 0..<count {
                             var ptr: UnsafePointer<UInt8>?
                             var size = 0
-                            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, parameterSetIndex: i, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
-                               let ptr {
+                            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                                desc, parameterSetIndex: i, parameterSetPointerOut: &ptr,
+                                parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                                == noErr,
+                                let ptr
+                            {
                                 videoParams.append(Data(bytes: ptr, count: size))
                             }
                         }
@@ -597,7 +659,9 @@ public enum MpegTSContainer {
                     aStreamType = 0x87
                     audioMode = .passthrough(streamType: 0x87, streamID: 0xBD)
                 default:
-                    throw FFmpegError.unsupportedCodec("MPEG-TS muxer does not support audio FourCC '\(fourCCString(subType ?? 0))' directly; transcode audio to aac/mp3/ac3.")
+                    throw FFmpegError.unsupportedCodec(
+                        "MPEG-TS muxer does not support audio FourCC '\(fourCCString(subType ?? 0))' directly; transcode audio to aac/mp3/ac3."
+                    )
                 }
                 let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                 aProvider = reader.outputProvider(for: out)
@@ -613,7 +677,10 @@ public enum MpegTSContainer {
         let hasVideo = vProvider != nil
         let hasAudio = aProvider != nil
         var psiHeader = buildPAT(cc: &patCC)
-        psiHeader.append(buildPMT(hasVideo: hasVideo, videoType: vStreamType, hasAudio: hasAudio, audioType: aStreamType, cc: &pmtCC))
+        psiHeader.append(
+            buildPMT(
+                hasVideo: hasVideo, videoType: vStreamType, hasAudio: hasAudio, audioType: aStreamType,
+                cc: &pmtCC))
         try emit(.psiHeader(psiHeader))
 
         struct QueuedTSPacket {
@@ -638,19 +705,25 @@ public enum MpegTSContainer {
                     return
                 }
                 let rawS = sample.presentationTimeStamp.seconds
-                let sec = (sample.presentationTimeStamp.isValid && rawS.isFinite && rawS >= 0) ? rawS : lastVPTS
+                let sec =
+                    (sample.presentationTimeStamp.isValid && rawS.isFinite && rawS >= 0) ? rawS : lastVPTS
                 lastVPTS = sec
                 let pts90k = UInt64(sec * 90_000.0)
                 let isSync = sample.withUnsafeSampleBuffer { cmBuf -> Bool in
-                    guard let arr = CMSampleBufferGetSampleAttachmentsArray(cmBuf, createIfNecessary: false) as? [[CFString: Any]],
-                          let first = arr.first else { return true }
+                    guard
+                        let arr = CMSampleBufferGetSampleAttachmentsArray(cmBuf, createIfNecessary: false)
+                            as? [[CFString: Any]],
+                        let first = arr.first
+                    else { return true }
                     return (first[kCMSampleAttachmentKey_NotSync] as? Bool) != true
                 }
                 let annexB = sample.withUnsafeSampleBuffer { cmBuf -> Data in
-                    extractAnnexB(from: cmBuf, nalHeaderLength: nalHeaderLen, parameterSets: isSync ? videoParams : [])
+                    extractAnnexB(
+                        from: cmBuf, nalHeaderLength: nalHeaderLen, parameterSets: isSync ? videoParams : [])
                 }
                 if !annexB.isEmpty {
-                    nextVideo = QueuedTSPacket(ptsSeconds: sec, pts90k: pts90k, isVideo: true, isSync: isSync, payload: annexB)
+                    nextVideo = QueuedTSPacket(
+                        ptsSeconds: sec, pts90k: pts90k, isVideo: true, isSync: isSync, payload: annexB)
                 }
             }
         }
@@ -662,19 +735,21 @@ public enum MpegTSContainer {
                     return
                 }
                 let rawS = sample.presentationTimeStamp.seconds
-                let sec = (sample.presentationTimeStamp.isValid && rawS.isFinite && rawS >= 0) ? rawS : lastAPTS
+                let sec =
+                    (sample.presentationTimeStamp.isValid && rawS.isFinite && rawS >= 0) ? rawS : lastAPTS
                 lastAPTS = sec
                 let pts90k = UInt64(sec * 90_000.0)
                 let payload = sample.withUnsafeSampleBuffer { cmBuf -> Data in
                     switch audioMode {
-                    case let .aacADTS(srIndex, channels):
+                    case .aacADTS(let srIndex, let channels):
                         return extractADTS(from: cmBuf, srIndex: srIndex, channels: channels)
                     case .passthrough:
                         return extractRawBlockData(from: cmBuf)
                     }
                 }
                 if !payload.isEmpty {
-                    nextAudio = QueuedTSPacket(ptsSeconds: sec, pts90k: pts90k, isVideo: false, isSync: true, payload: payload)
+                    nextAudio = QueuedTSPacket(
+                        ptsSeconds: sec, pts90k: pts90k, isVideo: false, isSync: true, payload: payload)
                 }
             }
         }
@@ -695,16 +770,19 @@ public enum MpegTSContainer {
             if takeVideo, let v = nextVideo {
                 nextVideo = nil
                 let pes = buildPES(streamID: 0xE0, pts90k: v.pts90k, payload: v.payload)
-                let tsBytes = packetizePES(pid: videoPID, pes: pes, pcr90k: (v.isSync || vCount % 10 == 0) ? v.pts90k : nil, cc: &vCC)
+                let tsBytes = packetizePES(
+                    pid: videoPID, pes: pes, pcr90k: (v.isSync || vCount % 10 == 0) ? v.pts90k : nil, cc: &vCC
+                )
                 try emit(.packet(data: tsBytes, ptsSeconds: v.ptsSeconds, isVideoSync: v.isSync))
                 vCount += 1
                 try await pullVideo()
             } else if let a = nextAudio {
                 nextAudio = nil
-                let streamID: UInt8 = switch audioMode {
-                case .aacADTS: 0xC0
-                case let .passthrough(_, sID): sID
-                }
+                let streamID: UInt8 =
+                    switch audioMode {
+                    case .aacADTS: 0xC0
+                    case .passthrough(_, let sID): sID
+                    }
                 let pes = buildPES(streamID: streamID, pts90k: a.pts90k, payload: a.payload)
                 let tsBytes = packetizePES(pid: audioPID, pes: pes, pcr90k: nil, cc: &aCC)
                 try emit(.packet(data: tsBytes, ptsSeconds: a.ptsSeconds, isVideoSync: false))
@@ -727,14 +805,18 @@ public enum MpegTSContainer {
         var pesByPID: [UInt16: [PESUnit]]
     }
 
-    private static func detectPacketStride(_ bytes: UnsafePointer<UInt8>, count: Int) -> (stride: Int, headerOffset: Int) {
+    private static func detectPacketStride(_ bytes: UnsafePointer<UInt8>, count: Int) -> (
+        stride: Int, headerOffset: Int
+    ) {
         if count >= m2tsPacketSize * 2 && bytes[4] == syncByte && bytes[4 + m2tsPacketSize] == syncByte {
             return (m2tsPacketSize, 4)
         }
         return (packetSize, 0)
     }
 
-    private static func parseTransportStream(data: Data, includePayloads: Bool, maxPESPerPID: Int) throws -> ParsedTSResult {
+    private static func parseTransportStream(data: Data, includePayloads: Bool, maxPESPerPID: Int)
+        throws -> ParsedTSResult
+    {
         var pmtPidFound: UInt16 = pmtPID
         var summaries: [StreamSummary] = []
         var pesBuffers: [UInt16: Data] = [:]
@@ -749,7 +831,8 @@ public enum MpegTSContainer {
         }
 
         data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count >= packetSize else { return }
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count >= packetSize
+            else { return }
             let (stride, hdrOff) = detectPacketStride(base, count: raw.count)
             var offset = 0
 
@@ -765,12 +848,15 @@ public enum MpegTSContainer {
                 let afc = (base[pktStart + 3] >> 4) & 0x03
                 var payloadOffset = pktStart + 4
                 if afc == 2 || afc == 3 {
-                    guard payloadOffset < pktLimit else { offset += stride; continue }
+                    guard payloadOffset < pktLimit else {
+                        offset += stride
+                        continue
+                    }
                     let adaptLen = Int(base[payloadOffset])
                     payloadOffset += 1 + adaptLen
                 }
 
-                if (afc == 1 || afc == 3), payloadOffset < pktLimit {
+                if afc == 1 || afc == 3, payloadOffset < pktLimit {
                     if pid == patPID && pusi {
                         let pointerField = Int(base[payloadOffset])
                         let secStart = payloadOffset + 1 + pointerField
@@ -791,7 +877,8 @@ public enum MpegTSContainer {
                                 let esInfoLen = (Int(base[cursor + 3] & 0x0F) << 8) | Int(base[cursor + 4])
                                 let (cName, cType) = mapStreamType(sType)
                                 if !summaries.contains(where: { $0.pid == ePID }) {
-                                    summaries.append(StreamSummary(pid: ePID, streamType: sType, codecName: cName, codecType: cType))
+                                    summaries.append(
+                                        StreamSummary(pid: ePID, streamType: sType, codecName: cName, codecType: cType))
                                 }
                                 cursor += 5 + esInfoLen
                             }
@@ -804,7 +891,8 @@ public enum MpegTSContainer {
                             if pusi || pesBuffers[pid] != nil {
                                 let count = pktLimit - payloadOffset
                                 if count > 0 {
-                                    pesBuffers[pid, default: Data()].append(base.advanced(by: payloadOffset), count: count)
+                                    pesBuffers[pid, default: Data()].append(
+                                        base.advanced(by: payloadOffset), count: count)
                                 }
                             }
                         }
@@ -824,7 +912,8 @@ public enum MpegTSContainer {
 
     private static func parsePESUnit(_ data: Data) -> PESUnit? {
         guard data.count >= 9,
-              data[0] == 0x00, data[1] == 0x00, data[2] == 0x01 else {
+            data[0] == 0x00, data[1] == 0x00, data[2] == 0x01
+        else {
             return nil
         }
         let ptsDtsFlags = (data[7] >> 6) & 0x03
@@ -833,7 +922,7 @@ public enum MpegTSContainer {
         guard payloadStart <= data.count else { return nil }
 
         var pts90k: UInt64?
-        if (ptsDtsFlags == 2 || ptsDtsFlags == 3), data.count >= 14 {
+        if ptsDtsFlags == 2 || ptsDtsFlags == 3, data.count >= 14 {
             let p0 = UInt64((data[9] >> 1) & 0x07) << 30
             let p1 = UInt64(data[10]) << 22
             let p2 = UInt64((data[11] >> 1) & 0x7F) << 15
@@ -883,7 +972,9 @@ public enum MpegTSContainer {
         return type == 7 || type == 8 || type == 9
     }
 
-    private static func buildVideoFormatDescriptionFromAnnexB(streamType: UInt8, nalus: [Data]) throws -> CMVideoFormatDescription? {
+    private static func buildVideoFormatDescriptionFromAnnexB(streamType: UInt8, nalus: [Data]) throws
+        -> CMVideoFormatDescription?
+    {
         if streamType == 0x24 {
             let vps = nalus.first(where: { (($0.first ?? 0) >> 1) & 0x3F == 32 })
             let sps = nalus.first(where: { (($0.first ?? 0) >> 1) & 0x3F == 33 })
@@ -894,7 +985,8 @@ public enum MpegTSContainer {
             let status: OSStatus = sets[0].withUnsafeBytes { p0 in
                 sets[1].withUnsafeBytes { p1 in
                     guard let b0 = p0.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                          let b1 = p1.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                        let b1 = p1.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
                         return kCMFormatDescriptionError_InvalidParameter
                     }
                     if sets.count >= 3 {
@@ -924,14 +1016,16 @@ public enum MpegTSContainer {
         }
 
         guard let sps = nalus.first(where: { ($0.first ?? 0) & 0x1F == 7 }),
-              let pps = nalus.first(where: { ($0.first ?? 0) & 0x1F == 8 }) else {
+            let pps = nalus.first(where: { ($0.first ?? 0) & 0x1F == 8 })
+        else {
             return nil
         }
         var desc: CMVideoFormatDescription?
         let status: OSStatus = sps.withUnsafeBytes { sRaw in
             pps.withUnsafeBytes { pRaw in
                 guard let sBase = sRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                      let pBase = pRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    let pBase = pRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                else {
                     return kCMFormatDescriptionError_InvalidParameter
                 }
                 let ptrs = [sBase, pBase]
@@ -949,13 +1043,18 @@ public enum MpegTSContainer {
         return status == noErr ? desc : nil
     }
 
-    private static func parseADTSHeader(_ payload: Data) -> (sampleRate: Int, channels: Int, frameLength: Int)? {
+    private static func parseADTSHeader(_ payload: Data) -> (
+        sampleRate: Int, channels: Int, frameLength: Int
+    )? {
         guard payload.count >= 7, payload[0] == 0xFF, (payload[1] & 0xF0) == 0xF0 else { return nil }
         let srIdx = Int((payload[2] >> 2) & 0x0F)
-        let rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+        let rates = [
+            96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+        ]
         let sampleRate = srIdx < rates.count ? rates[srIdx] : 48_000
         let channels = (Int(payload[2] & 0x01) << 2) | Int((payload[3] >> 6) & 0x03)
-        let frameLen = (Int(payload[3] & 0x03) << 11) | (Int(payload[4]) << 3) | Int((payload[5] >> 5) & 0x07)
+        let frameLen =
+            (Int(payload[3] & 0x03) << 11) | (Int(payload[4]) << 3) | Int((payload[5] >> 5) & 0x07)
         return (sampleRate, max(1, channels), frameLen)
     }
 
@@ -967,7 +1066,9 @@ public enum MpegTSContainer {
                 pos += 1
                 continue
             }
-            let frameLen = (Int(payload[pos + 3] & 0x03) << 11) | (Int(payload[pos + 4]) << 3) | Int((payload[pos + 5] >> 5) & 0x07)
+            let frameLen =
+                (Int(payload[pos + 3] & 0x03) << 11) | (Int(payload[pos + 4]) << 3)
+                | Int((payload[pos + 5] >> 5) & 0x07)
             guard frameLen > 7, pos + frameLen <= payload.count else { break }
             // Strip 7-byte ADTS header so raw AAC frame enters AVAssetWriter
             frames.append(Data(payload[(pos + 7)..<(pos + frameLen)]))
@@ -986,34 +1087,44 @@ public enum MpegTSContainer {
     ) -> CMReadySampleBuffer<CMSampleBuffer.DynamicContent>? {
         let count = payload.count
         var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: count,
-            blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
-            offsetToData: 0, dataLength: count, flags: 0, blockBufferOut: &block
-        ) == noErr, let block else { return nil }
+        guard
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: count,
+                blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+                offsetToData: 0, dataLength: count, flags: 0, blockBufferOut: &block
+            ) == noErr, let block
+        else { return nil }
         let replaced = payload.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: count)
+            return CMBlockBufferReplaceDataBytes(
+                with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: count)
         }
         guard replaced == noErr else { return nil }
 
         var sb: CMSampleBuffer?
         if isAudio {
-            var pktDesc = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(count))
-            guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-                allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: desc,
-                sampleCount: 1, presentationTimeStamp: pts, packetDescriptions: &pktDesc, sampleBufferOut: &sb
-            ) == noErr, let sb else { return nil }
+            var pktDesc = AudioStreamPacketDescription(
+                mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(count))
+            guard
+                CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                    allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: desc,
+                    sampleCount: 1, presentationTimeStamp: pts, packetDescriptions: &pktDesc,
+                    sampleBufferOut: &sb
+                ) == noErr, let sb
+            else { return nil }
             return CMReadySampleBuffer(unsafeBuffer: sb)
         }
 
-        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: pts, decodeTimeStamp: dts ?? .invalid)
+        var timing = CMSampleTimingInfo(
+            duration: duration, presentationTimeStamp: pts, decodeTimeStamp: dts ?? .invalid)
         var size = count
-        guard CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: desc,
-            sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb
-        ) == noErr, let sb else { return nil }
+        guard
+            CMSampleBufferCreateReady(
+                allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: desc,
+                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb
+            ) == noErr, let sb
+        else { return nil }
         return CMReadySampleBuffer(unsafeBuffer: sb)
     }
 
@@ -1031,13 +1142,19 @@ public enum MpegTSContainer {
         return wrapPSI(pid: patPID, section: sec, cc: &cc)
     }
 
-    private static func buildPMT(hasVideo: Bool, videoType: UInt8, hasAudio: Bool, audioType: UInt8, cc: inout UInt8) -> Data {
+    private static func buildPMT(
+        hasVideo: Bool, videoType: UInt8, hasAudio: Bool, audioType: UInt8, cc: inout UInt8
+    ) -> Data {
         var esEntries = Data()
         if hasVideo {
-            esEntries.append(contentsOf: [videoType, UInt8(0xE0 | ((videoPID >> 8) & 0x1F)), UInt8(videoPID & 0xFF), 0xF0, 0x00])
+            esEntries.append(contentsOf: [
+                videoType, UInt8(0xE0 | ((videoPID >> 8) & 0x1F)), UInt8(videoPID & 0xFF), 0xF0, 0x00,
+            ])
         }
         if hasAudio {
-            esEntries.append(contentsOf: [audioType, UInt8(0xE0 | ((audioPID >> 8) & 0x1F)), UInt8(audioPID & 0xFF), 0xF0, 0x00])
+            esEntries.append(contentsOf: [
+                audioType, UInt8(0xE0 | ((audioPID >> 8) & 0x1F)), UInt8(audioPID & 0xFF), 0xF0, 0x00,
+            ])
         }
         let secLen = 9 + esEntries.count + 4
         let pcrPID = hasVideo ? videoPID : audioPID
@@ -1145,7 +1262,9 @@ public enum MpegTSContainer {
         return out
     }
 
-    private static func extractAnnexB(from sampleBuffer: CMSampleBuffer, nalHeaderLength: Int, parameterSets: [Data]) -> Data {
+    private static func extractAnnexB(
+        from sampleBuffer: CMSampleBuffer, nalHeaderLength: Int, parameterSets: [Data]
+    ) -> Data {
         var out = Data()
         for ps in parameterSets {
             out.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
@@ -1154,8 +1273,12 @@ public enum MpegTSContainer {
         guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return out }
         var len = 0
         var ptr: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr) == noErr,
-              let ptr else { return out }
+        guard
+            CMBlockBufferGetDataPointer(
+                block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr)
+                == noErr,
+            let ptr
+        else { return out }
         let raw = UnsafeRawBufferPointer(start: ptr, count: len)
         var offset = 0
         let hdr = max(1, min(4, nalHeaderLength))
@@ -1177,12 +1300,18 @@ public enum MpegTSContainer {
         guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return Data() }
         var len = 0
         var ptr: UnsafeMutablePointer<CChar>?
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr) == noErr,
-              let ptr, len > 0 else { return Data() }
+        guard
+            CMBlockBufferGetDataPointer(
+                block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr)
+                == noErr,
+            let ptr, len > 0
+        else { return Data() }
         return Data(bytes: ptr, count: len)
     }
 
-    private static func extractADTS(from sampleBuffer: CMSampleBuffer, srIndex: Int, channels: Int) -> Data {
+    private static func extractADTS(from sampleBuffer: CMSampleBuffer, srIndex: Int, channels: Int)
+        -> Data
+    {
         let raw = extractRawBlockData(from: sampleBuffer)
         guard !raw.isEmpty else { return Data() }
         let frameLen = raw.count + 7
@@ -1209,7 +1338,9 @@ public enum MpegTSContainer {
     }
 
     private static func adtsSampleRateIndex(_ rate: Int) -> Int {
-        let rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+        let rates = [
+            96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+        ]
         return rates.firstIndex(of: rate) ?? 3
     }
 

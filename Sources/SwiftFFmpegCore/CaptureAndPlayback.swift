@@ -27,7 +27,8 @@ public enum CaptureAndPlayback {
 
     public static func captureFromAVFoundation(job: TranscodeJob) async throws {
         let spec = job.inputPath
-        let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(
+            String.init)
         let videoIdx = parts.first.flatMap(Int.init)
         let audioIdx = parts.count > 1 ? Int(parts[1]) : nil
 
@@ -68,11 +69,13 @@ public enum CaptureAndPlayback {
         session.commitConfiguration()
 
         let delegate = CaptureDelegate()
-        guard let outURL = try OutputStaging.prepareDestination(
-            path: job.outputPath,
-            overwrite: job.overwriteExisting,
-            allowPipe: false
-        ) else {
+        guard
+            let outURL = try OutputStaging.prepareDestination(
+                path: job.outputPath,
+                overwrite: job.overwriteExisting,
+                allowPipe: false
+            )
+        else {
             throw FFmpegError.outputCancelledExisting(job.outputPath)
         }
         if job.overwriteExisting == true {
@@ -100,7 +103,9 @@ public enum CaptureAndPlayback {
     }
 }
 
-private final class CaptureDelegate: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
+private final class CaptureDelegate: NSObject, AVCaptureFileOutputRecordingDelegate,
+    @unchecked Sendable
+{
     private var continuation: CheckedContinuation<Void, any Error>?
 
     func record(output: AVCaptureMovieFileOutput, to url: URL) async throws {

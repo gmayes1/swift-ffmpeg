@@ -37,11 +37,12 @@ public struct DiagnosticContext: Sendable {
 
     public func emit(_ messageLevel: LogLevel, prefix: String? = nil, _ message: String) {
         guard level != .quiet, messageLevel <= level else { return }
-        let line = if let prefix, !prefix.isEmpty {
-            "\(prefix): \(message)\n"
-        } else {
-            "\(message)\n"
-        }
+        let line =
+            if let prefix, !prefix.isEmpty {
+                "\(prefix): \(message)\n"
+            } else {
+                "\(message)\n"
+            }
         FileHandle.standardError.write(Data(line.utf8))
     }
 
@@ -66,7 +67,8 @@ public enum OutputStaging {
     ) throws -> URL? {
         if path == "-" || path == "pipe:1" {
             guard allowPipe else {
-                throw FFmpegError.unsupportedFormat("pipe:1 output is not supported for this output target.")
+                throw FFmpegError.unsupportedFormat(
+                    "pipe:1 output is not supported for this output target.")
             }
             return nil
         }
@@ -153,7 +155,8 @@ public enum AssetReaderGuard {
             throw FFmpegError.mediaFailure("\(context): \(message)")
         }
         if reader.status == .cancelled {
-            DiagnosticContext.current.emit(.warning, "\(context): reader cancelled before stream completion.")
+            DiagnosticContext.current.emit(
+                .warning, "\(context): reader cancelled before stream completion.")
         }
     }
 }
@@ -175,7 +178,9 @@ public enum MediaWriterConfig {
         }
     }
 
-    public static func resolveProfileLevel(codec: AVVideoCodecType, profile: String?, level: String?) -> String? {
+    public static func resolveProfileLevel(codec: AVVideoCodecType, profile: String?, level: String?)
+        -> String?
+    {
         let p = profile?.lowercased()
         let l = level?.replacingOccurrences(of: ".", with: "").lowercased()
         if codec == .h264 {
@@ -249,7 +254,9 @@ public enum MediaWriterConfig {
         return settings
     }
 
-    public static func buildPixelBufferAttributes(width: Int, height: Int, allowIOSurface: Bool) -> CVPixelBufferCreationAttributes {
+    public static func buildPixelBufferAttributes(width: Int, height: Int, allowIOSurface: Bool)
+        -> CVPixelBufferCreationAttributes
+    {
         var attrs = CVPixelBufferCreationAttributes(
             pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
             size: CVImageSize(width: width, height: height),

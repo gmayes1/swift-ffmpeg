@@ -27,6 +27,8 @@ A native Swift 6.4 reimplementation targeting core FFmpeg / FFprobe / FFplay CLI
 ```sh
 swift build -c release
 swift test
+swift format format --in-place --recursive Package.swift Sources Tests
+swift format lint --strict --recursive Package.swift Sources Tests
 
 .build/release/swift-ffmpeg -version
 .build/release/swift-ffmpeg -formats

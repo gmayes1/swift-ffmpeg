@@ -1,5 +1,5 @@
-import Accelerate
 import AVFoundation
+import Accelerate
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -28,7 +28,7 @@ public enum NetpbmImage {
         func nextToken() -> String? {
             while idx < bytes.count {
                 let b = bytes[idx]
-                if b == 0x23 { // '#' comment
+                if b == 0x23 {  // '#' comment
                     while idx < bytes.count && bytes[idx] != 0x0A { idx += 1 }
                     continue
                 }
@@ -55,7 +55,10 @@ public enum NetpbmImage {
         }
 
         if magic == "P7" {
-            var width = 0, height = 0, depth = 4, maxVal = 255
+            var width = 0
+            var height = 0
+            var depth = 4
+            var maxVal = 255
             while let tok = nextToken(), tok != "ENDHDR" {
                 switch tok {
                 case "WIDTH": width = Int(nextToken() ?? "") ?? 0
@@ -68,17 +71,22 @@ public enum NetpbmImage {
             if idx < bytes.count && (bytes[idx] == 0x0A || bytes[idx] == 0x20) { idx += 1 }
             guard width > 0, height > 0 else { throw FFmpegError.mediaFailure("Invalid PAM dimensions.") }
             let pf: RawPixelFormat = depth == 1 ? .gray : (depth == 3 ? .rgb24 : .rgba)
-            return Header(magic: magic, width: width, height: height, maxVal: maxVal, headerByteCount: idx, pixelFormat: pf)
+            return Header(
+                magic: magic, width: width, height: height, maxVal: maxVal, headerByteCount: idx,
+                pixelFormat: pf)
         }
 
-        guard (magic == "P5" || magic == "P6"),
-              let wStr = nextToken(), let w = Int(wStr), w > 0,
-              let hStr = nextToken(), let h = Int(hStr), h > 0,
-              let mStr = nextToken(), let m = Int(mStr), m > 0 else {
+        guard magic == "P5" || magic == "P6",
+            let wStr = nextToken(), let w = Int(wStr), w > 0,
+            let hStr = nextToken(), let h = Int(hStr), h > 0,
+            let mStr = nextToken(), let m = Int(mStr), m > 0
+        else {
             throw FFmpegError.mediaFailure("Unsupported or invalid Netpbm header (\(magic)).")
         }
-        if idx < bytes.count { idx += 1 } // skip single whitespace byte
-        return Header(magic: magic, width: w, height: h, maxVal: m, headerByteCount: idx, pixelFormat: magic == "P5" ? .gray : .rgb24)
+        if idx < bytes.count { idx += 1 }  // skip single whitespace byte
+        return Header(
+            magic: magic, width: w, height: h, maxVal: m, headerByteCount: idx,
+            pixelFormat: magic == "P5" ? .gray : .rgb24)
     }
 
     public static func decodeBGRA(url: URL) throws -> vImage.PixelBuffer<vImage.Interleaved8x4> {
@@ -102,14 +110,17 @@ public enum NetpbmImage {
             bgraBytes.withUnsafeBytes { raw in
                 guard let sBase = raw.baseAddress, let dBase = dstBuf.data else { return }
                 for y in 0..<dims.height {
-                    memcpy(dBase.advanced(by: y * dstBuf.rowBytes), sBase.advanced(by: y * rowBytes), rowBytes)
+                    memcpy(
+                        dBase.advanced(by: y * dstBuf.rowBytes), sBase.advanced(by: y * rowBytes), rowBytes)
                 }
             }
         }
         return pb
     }
 
-    public static func encode(rgba: vImage.PixelBuffer<vImage.Interleaved8x4>, format: String) throws -> Data {
+    public static func encode(rgba: vImage.PixelBuffer<vImage.Interleaved8x4>, format: String) throws
+        -> Data
+    {
         let w = rgba.width
         let h = rgba.height
         var rgbaBytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -118,7 +129,8 @@ public enum NetpbmImage {
             rgbaBytes.withUnsafeMutableBytes { dstRaw in
                 guard let sBase = srcBuf.data, let dBase = dstRaw.baseAddress else { return }
                 for y in 0..<h {
-                    memcpy(dBase.advanced(by: y * rowBytes), sBase.advanced(by: y * srcBuf.rowBytes), rowBytes)
+                    memcpy(
+                        dBase.advanced(by: y * rowBytes), sBase.advanced(by: y * srcBuf.rowBytes), rowBytes)
                 }
             }
         }
@@ -128,15 +140,20 @@ public enum NetpbmImage {
         case "pgm":
             let header = Data("P5\n\(w) \(h)\n255\n".utf8)
             var gray = [UInt8](repeating: 0, count: w * h)
-            try RawPixelPipeline.convertFrame(src: rgbaBytes.span, srcFormat: .rgba, srcDims: dims, dst: &gray, dstFormat: .gray, dstDims: dims)
+            try RawPixelPipeline.convertFrame(
+                src: rgbaBytes.span, srcFormat: .rgba, srcDims: dims, dst: &gray, dstFormat: .gray,
+                dstDims: dims)
             return header + Data(gray)
         case "pam":
-            let header = Data("P7\nWIDTH \(w)\nHEIGHT \(h)\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".utf8)
+            let header = Data(
+                "P7\nWIDTH \(w)\nHEIGHT \(h)\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".utf8)
             return header + Data(rgbaBytes)
-        default: // ppm
+        default:  // ppm
             let header = Data("P6\n\(w) \(h)\n255\n".utf8)
             var rgb = [UInt8](repeating: 0, count: w * h * 3)
-            try RawPixelPipeline.convertFrame(src: rgbaBytes.span, srcFormat: .rgba, srcDims: dims, dst: &rgb, dstFormat: .rgb24, dstDims: dims)
+            try RawPixelPipeline.convertFrame(
+                src: rgbaBytes.span, srcFormat: .rgba, srcDims: dims, dst: &rgb, dstFormat: .rgb24,
+                dstDims: dims)
             return header + Data(rgb)
         }
     }
@@ -144,10 +161,13 @@ public enum NetpbmImage {
 
 public enum ImageFormatPipeline {
     public static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "tiff", "tif", "heic", "bmp", "gif", "webp", "ppm", "pgm", "pam", "image2",
+        "png", "jpg", "jpeg", "tiff", "tif", "heic", "bmp", "gif", "webp", "ppm", "pgm", "pam",
+        "image2",
     ]
 
-    public static func decodeImageFramesBGRA(url: URL) throws -> [vImage.PixelBuffer<vImage.Interleaved8x4>] {
+    public static func decodeImageFramesBGRA(url: URL) throws -> [vImage.PixelBuffer<
+        vImage.Interleaved8x4
+    >] {
         let ext = url.pathExtension.lowercased()
         if ["ppm", "pgm", "pam"].contains(ext) {
             return [try NetpbmImage.decodeBGRA(url: url)]
@@ -164,13 +184,18 @@ public enum ImageFormatPipeline {
         var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
         frames.reserveCapacity(count)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard var cgFormat = vImage_CGImageFormat(
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            colorSpace: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        ) else {
-            throw FFmpegError.mediaFailure("Failed to construct vImage_CGImageFormat for \(url.lastPathComponent).")
+        guard
+            var cgFormat = vImage_CGImageFormat(
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                colorSpace: colorSpace,
+                bitmapInfo: CGBitmapInfo(
+                    rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                        | CGBitmapInfo.byteOrder32Little.rawValue)
+            )
+        else {
+            throw FFmpegError.mediaFailure(
+                "Failed to construct vImage_CGImageFormat for \(url.lastPathComponent).")
         }
 
         for i in 0..<count {
@@ -192,22 +217,29 @@ public enum ImageFormatPipeline {
             throw FFmpegError.mediaFailure("Cannot encode empty GIF.")
         }
         let out = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(out, UTType.gif.identifier as CFString, framesBGRA.count, nil) else {
+        guard
+            let dest = CGImageDestinationCreateWithData(
+                out, UTType.gif.identifier as CFString, framesBGRA.count, nil)
+        else {
             throw FFmpegError.mediaFailure("ImageIO could not initialize GIF encoder.")
         }
 
-        let fileProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
+        let fileProps =
+            [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
         CGImageDestinationSetProperties(dest, fileProps)
 
         let delay = max(0.02, 1.0 / max(1.0, fps))
-        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
+        let frameProps =
+            [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let cgFormat = vImage_CGImageFormat(
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            colorSpace: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-        ) else {
+        guard
+            let cgFormat = vImage_CGImageFormat(
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                colorSpace: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+            )
+        else {
             throw FFmpegError.mediaFailure("Failed to construct vImage_CGImageFormat for GIF export.")
         }
 
@@ -225,7 +257,8 @@ public enum ImageFormatPipeline {
     }
 
     public static func resolveSequenceInputs(pattern: String, startNumber: Int? = nil) -> [URL] {
-        let resolvedPattern = pattern.hasPrefix("file://")
+        let resolvedPattern =
+            pattern.hasPrefix("file://")
             ? RemuxPipeline.makeAssetURL(from: pattern).path(percentEncoded: false)
             : pattern
         guard resolvedPattern.contains("%") else {
@@ -285,7 +318,8 @@ public enum ImageFormatPipeline {
             }
             if job.outputPath.contains("%") {
                 for idx in 0..<limit {
-                    let processed = processor.processBuffer(allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
+                    let processed = processor.processBuffer(
+                        allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
                     let data = try processor.encodeImage(from: processed, formatExtension: outExt)
                     let framePath = formatSequencePath(pattern: job.outputPath, index: idx + 1)
                     try await writeOutputData(data, to: framePath, overwrite: job.overwriteExisting)
@@ -303,7 +337,8 @@ public enum ImageFormatPipeline {
             let firstProcessed = processor.processBuffer(allFrames[0], timeSeconds: 0, frameIndex: 0)
             let dims = try VideoDimensions(width: firstProcessed.width, height: firstProcessed.height)
             var bgraBytes = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
-            var outBytes = [UInt8](repeating: 0, count: outFormat.frameByteCount(width: dims.width, height: dims.height))
+            var outBytes = [UInt8](
+                repeating: 0, count: outFormat.frameByteCount(width: dims.width, height: dims.height))
             var combined = Data()
             for (idx, frame) in allFrames.enumerated() {
                 if let maxF = job.maxVideoFrames, idx >= maxF { break }
@@ -313,11 +348,14 @@ public enum ImageFormatPipeline {
                     bgraBytes.withUnsafeMutableBytes { dstRaw in
                         guard let sBase = srcBuf.data, let dBase = dstRaw.baseAddress else { return }
                         for y in 0..<dims.height {
-                            memcpy(dBase.advanced(by: y * rowBytes), sBase.advanced(by: y * srcBuf.rowBytes), rowBytes)
+                            memcpy(
+                                dBase.advanced(by: y * rowBytes), sBase.advanced(by: y * srcBuf.rowBytes), rowBytes)
                         }
                     }
                 }
-                try RawPixelPipeline.convertFrame(src: bgraBytes.span, srcFormat: .bgra, srcDims: dims, dst: &outBytes, dstFormat: outFormat, dstDims: dims)
+                try RawPixelPipeline.convertFrame(
+                    src: bgraBytes.span, srcFormat: .bgra, srcDims: dims, dst: &outBytes,
+                    dstFormat: outFormat, dstDims: dims)
                 combined.append(contentsOf: outBytes)
             }
             try await writeOutputData(combined, to: job.outputPath, overwrite: job.overwriteExisting)
@@ -325,11 +363,13 @@ public enum ImageFormatPipeline {
         }
 
         // Image / sequence -> MP4 / MOV container
-        guard let destination = try OutputStaging.prepareDestination(
-            path: job.outputPath,
-            overwrite: job.overwriteExisting,
-            allowPipe: false
-        ) else {
+        guard
+            let destination = try OutputStaging.prepareDestination(
+                path: job.outputPath,
+                overwrite: job.overwriteExisting,
+                allowPipe: false
+            )
+        else {
             throw FFmpegError.outputCancelledExisting(job.outputPath)
         }
         let fileType = try RemuxPipeline.resolveFileType(extensionName: outExt)
@@ -346,11 +386,13 @@ public enum ImageFormatPipeline {
             level: job.videoLevel,
             preset: job.preset
         )
-        let repeatFrames = (allFrames.count == 1 && job.durationSeconds != nil)
+        let repeatFrames =
+            (allFrames.count == 1 && job.durationSeconds != nil)
             ? max(1, Int(((job.durationSeconds ?? 1.0) * fps).rounded()))
             : allFrames.count
 
-        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) { staged in
+        try await OutputStaging.stageAndPublish(to: destination, overwrite: job.overwriteExisting) {
+            staged in
             let writer = try AVAssetWriter(outputURL: staged, fileType: fileType)
             writer.shouldOptimizeForNetworkUse = !job.fragmentedMP4
             if job.fragmentedMP4 {
@@ -359,7 +401,8 @@ public enum ImageFormatPipeline {
             MediaWriterConfig.applyMetadata(job.metadata, to: writer)
 
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-            let pbAttrs = MediaWriterConfig.buildPixelBufferAttributes(width: outDims.width, height: outDims.height, allowIOSurface: true)
+            let pbAttrs = MediaWriterConfig.buildPixelBufferAttributes(
+                width: outDims.width, height: outDims.height, allowIOSurface: true)
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: pbAttrs)
             try writer.start()
             writer.startSession(atSourceTime: .zero)
@@ -370,7 +413,8 @@ public enum ImageFormatPipeline {
                 if let maxF = job.maxVideoFrames, idx >= maxF { break }
                 let src = allFrames[min(idx, allFrames.count - 1)]
                 let proc = processor.processBuffer(src, timeSeconds: Double(idx) / fps, frameIndex: idx)
-                let mutablePB = try MediaWriterConfig.buildMutablePixelBuffer(width: outDims.width, height: outDims.height)
+                let mutablePB = try MediaWriterConfig.buildMutablePixelBuffer(
+                    width: outDims.width, height: outDims.height)
                 mutablePB.withUnsafeBuffer { dstBuf in
                     processor.render(proc, into: dstBuf)
                 }
@@ -380,13 +424,17 @@ public enum ImageFormatPipeline {
             receiver.finish()
             await writer.finishWriting()
             if writer.status == .failed {
-                throw writer.error ?? FFmpegError.mediaFailure("AVAssetWriter failed encoding image sequence.")
+                throw writer.error
+                    ?? FFmpegError.mediaFailure("AVAssetWriter failed encoding image sequence.")
             }
         }
     }
 
     private static func writeOutputData(_ data: Data, to path: String, overwrite: Bool?) async throws {
-        guard let dest = try OutputStaging.prepareDestination(path: path, overwrite: overwrite, allowPipe: true) else {
+        guard
+            let dest = try OutputStaging.prepareDestination(
+                path: path, overwrite: overwrite, allowPipe: true)
+        else {
             FileHandle.standardOutput.write(data)
             return
         }

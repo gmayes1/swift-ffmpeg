@@ -8,7 +8,8 @@ public enum LavfiSourceKind: Sendable {
     case testsrc2(dimensions: VideoDimensions, fps: Double, duration: Double)
     case smptebars(dimensions: VideoDimensions, fps: Double, duration: Double)
     case rgbtestsrc(dimensions: VideoDimensions, fps: Double, duration: Double)
-    case color(rgba: (UInt8, UInt8, UInt8, UInt8), dimensions: VideoDimensions, fps: Double, duration: Double)
+    case color(
+        rgba: (UInt8, UInt8, UInt8, UInt8), dimensions: VideoDimensions, fps: Double, duration: Double)
     case sine(frequency: Double, sampleRate: Int, channels: Int, duration: Double)
     case anullsrc(sampleRate: Int, channels: Int, duration: Double)
     case anoisesrc(amplitude: Float, sampleRate: Int, channels: Int, duration: Double)
@@ -25,11 +26,12 @@ public enum LavfiSourceKind: Sendable {
         let params = FilterGraphTokenizer.parseKeyValues(argsString)
 
         let defaultDims = try VideoDimensions(width: 320, height: 240)
-        let dims = if let sizeStr = params["size"] ?? params["s"] {
-            try VideoDimensions(parsing: sizeStr)
-        } else {
-            defaultDims
-        }
+        let dims =
+            if let sizeStr = params["size"] ?? params["s"] {
+                try VideoDimensions(parsing: sizeStr)
+            } else {
+                defaultDims
+            }
         let fps = (params["rate"] ?? params["r"]).flatMap(CLIParser.parseFrameRate) ?? 25.0
         let duration = (params["duration"] ?? params["d"]).flatMap(CLIParser.parseTimestamp) ?? 5.0
 
@@ -82,7 +84,7 @@ public enum LavfiGenerator {
         into buffer: inout [UInt8]
     ) {
         switch source {
-        case let .color(rgba, dims, _, _):
+        case .color(let rgba, let dims, _, _):
             let w = dims.width
             let h = dims.height
             let total = w * h * 4
@@ -94,7 +96,7 @@ public enum LavfiGenerator {
                 buffer[i + 3] = rgba.3
             }
 
-        case let .rgbtestsrc(dims, _, _):
+        case .rgbtestsrc(let dims, _, _):
             let w = dims.width
             let h = dims.height
             let total = w * h * 4
@@ -112,19 +114,19 @@ public enum LavfiGenerator {
                 }
             }
 
-        case let .testsrc(dims, _, _):
+        case .testsrc(let dims, _, _):
             let w = dims.width
             let h = dims.height
             let total = w * h * 4
             if buffer.count != total { buffer = [UInt8](repeating: 0, count: total) }
             let bars: [(UInt8, UInt8, UInt8)] = [
-                (191, 191, 191), // gray
-                (191, 191, 0),   // yellow
-                (0, 191, 191),   // cyan
-                (0, 191, 0),     // green
-                (191, 0, 191),   // magenta
-                (191, 0, 0),     // red
-                (0, 0, 191),     // blue
+                (191, 191, 191),  // gray
+                (191, 191, 0),  // yellow
+                (0, 191, 191),  // cyan
+                (0, 191, 0),  // green
+                (191, 0, 191),  // magenta
+                (191, 0, 0),  // red
+                (0, 0, 191),  // blue
             ]
             let movingX = (frameIndex * 4) % max(1, w)
             for y in 0..<h {
@@ -151,7 +153,7 @@ public enum LavfiGenerator {
                 }
             }
 
-        case let .testsrc2(dims, _, _):
+        case .testsrc2(let dims, _, _):
             let w = dims.width
             let h = dims.height
             let total = w * h * 4
@@ -184,28 +186,28 @@ public enum LavfiGenerator {
                 }
             }
 
-        case let .smptebars(dims, _, _):
+        case .smptebars(let dims, _, _):
             let w = dims.width
             let h = dims.height
             let total = w * h * 4
             if buffer.count != total { buffer = [UInt8](repeating: 0, count: total) }
             let topBars: [(UInt8, UInt8, UInt8)] = [
-                (191, 191, 191), // 75% white
-                (191, 191, 0),   // yellow
-                (0, 191, 191),   // cyan
-                (0, 191, 0),     // green
-                (191, 0, 191),   // magenta
-                (191, 0, 0),     // red
-                (0, 0, 191),     // blue
+                (191, 191, 191),  // 75% white
+                (191, 191, 0),  // yellow
+                (0, 191, 191),  // cyan
+                (0, 191, 0),  // green
+                (191, 0, 191),  // magenta
+                (191, 0, 0),  // red
+                (0, 0, 191),  // blue
             ]
             let midBars: [(UInt8, UInt8, UInt8)] = [
-                (0, 0, 191),     // blue
-                (19, 19, 19),    // black
-                (191, 0, 191),   // magenta
-                (19, 19, 19),    // black
-                (0, 191, 191),   // cyan
-                (19, 19, 19),    // black
-                (191, 191, 191), // 75% white
+                (0, 0, 191),  // blue
+                (19, 19, 19),  // black
+                (191, 0, 191),  // magenta
+                (19, 19, 19),  // black
+                (0, 191, 191),  // cyan
+                (19, 19, 19),  // black
+                (191, 191, 191),  // 75% white
             ]
             let yMidStart = (h * 2) / 3
             let yBotStart = (h * 3) / 4
@@ -222,12 +224,12 @@ public enum LavfiGenerator {
                     } else {
                         let seg = (x * 6) / max(1, w)
                         switch seg {
-                        case 0: col = (0, 33, 76)     // -I
-                        case 1: col = (255, 255, 255) // 100% white
-                        case 2: col = (50, 0, 106)    // +Q
-                        case 3: col = (9, 9, 9)       // -4% PLUGE black
-                        case 4: col = (29, 29, 29)    // +4% PLUGE gray
-                        default: col = (19, 19, 19)   // 0% black
+                        case 0: col = (0, 33, 76)  // -I
+                        case 1: col = (255, 255, 255)  // 100% white
+                        case 2: col = (50, 0, 106)  // +Q
+                        case 3: col = (9, 9, 9)  // -4% PLUGE black
+                        case 4: col = (29, 29, 29)  // +4% PLUGE gray
+                        default: col = (19, 19, 19)  // 0% black
                         }
                     }
                     buffer[idx + 0] = col.0
@@ -249,7 +251,7 @@ public enum LavfiGenerator {
         frameCount: Int
     ) -> [Float] {
         switch source {
-        case let .sine(freq, sr, channels, _):
+        case .sine(let freq, let sr, let channels, _):
             var out = [Float](repeating: 0, count: frameCount * channels)
             let twoPiOverSR = 2.0 * Double.pi * freq / Double(sr)
             let amplitude: Float = 0.25
@@ -262,10 +264,10 @@ public enum LavfiGenerator {
             }
             return out
 
-        case let .anullsrc(_, channels, _):
+        case .anullsrc(_, let channels, _):
             return [Float](repeating: 0, count: frameCount * channels)
 
-        case let .anoisesrc(amp, _, channels, _):
+        case .anoisesrc(let amp, _, let channels, _):
             var out = [Float](repeating: 0, count: frameCount * channels)
             var state: UInt64 = UInt64(startSampleFrame &+ 0x9E37_79B9) | 1
             for f in 0..<frameCount {

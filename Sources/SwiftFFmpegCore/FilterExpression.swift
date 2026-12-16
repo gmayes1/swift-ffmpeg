@@ -101,7 +101,9 @@ public enum FilterGraphTokenizer {
         return (item.lowercased(), "")
     }
 
-    public static func parseArgs(_ argString: String) -> (positional: [String], named: [String: String]) {
+    public static func parseArgs(_ argString: String) -> (
+        positional: [String], named: [String: String]
+    ) {
         guard !argString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ([], [:])
         }
@@ -261,15 +263,15 @@ public struct FilterExpr: Sendable, Equatable {
 
         func evaluate(in ctx: Context) -> Double {
             switch self {
-            case let .number(val):
+            case .number(let val):
                 return val
-            case let .variable(name):
+            case .variable(let name):
                 if let val = ctx.variables[name] { return val }
                 if let lower = ctx.variables[name.lowercased()] { return lower }
                 return 0.0
-            case let .negate(inner):
+            case .negate(let inner):
                 return -inner.evaluate(in: ctx)
-            case let .binary(op, lhs, rhs):
+            case .binary(let op, let lhs, let rhs):
                 let a = lhs.evaluate(in: ctx)
                 let b = rhs.evaluate(in: ctx)
                 switch op {
@@ -280,7 +282,7 @@ public struct FilterExpr: Sendable, Equatable {
                 case .mod: return b == 0 ? .nan : a.truncatingRemainder(dividingBy: b)
                 case .pow: return Foundation.pow(a, b)
                 }
-            case let .call(fn, args):
+            case .call(let fn, let args):
                 return evaluateFunction(fn, args: args, in: ctx)
             }
         }
@@ -290,7 +292,8 @@ public struct FilterExpr: Sendable, Equatable {
     fileprivate let root: Node
 
     public static func parse(_ raw: String) throws -> FilterExpr {
-        let stripped = FilterGraphTokenizer.stripOuterQuotes(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        let stripped = FilterGraphTokenizer.stripOuterQuotes(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !stripped.isEmpty else {
             throw FFmpegError.unsupportedFilter("Empty filter expression")
         }
@@ -315,13 +318,17 @@ public enum FilterExprEvaluator {
     public static let maxRecursionDepth = 64
     public static let maxASTNodes = 256
 
-    public static func evaluate(_ expression: String, in context: FilterExpr.Context = .init()) throws -> Double {
+    public static func evaluate(_ expression: String, in context: FilterExpr.Context = .init()) throws
+        -> Double
+    {
         let parsed = try FilterExpr.parse(expression)
         return parsed.evaluate(in: context)
     }
 }
 
-private func evaluateFunction(_ name: String, args: [FilterExpr.Node], in ctx: FilterExpr.Context) -> Double {
+private func evaluateFunction(_ name: String, args: [FilterExpr.Node], in ctx: FilterExpr.Context)
+    -> Double
+{
     switch name {
     case "min":
         guard !args.isEmpty else { return .nan }
@@ -478,16 +485,18 @@ private struct Parser {
         return node
     }
 
-    private mutating func bumpNodeCount() throws -> Void {
+    private mutating func bumpNodeCount() throws {
         nodeCount += 1
         if nodeCount > FilterExprEvaluator.maxASTNodes {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds max AST nodes (\(FilterExprEvaluator.maxASTNodes))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds max AST nodes (\(FilterExprEvaluator.maxASTNodes))")
         }
     }
 
     private mutating func parseAddSub(depth: Int) throws -> FilterExpr.Node {
         guard depth <= FilterExprEvaluator.maxRecursionDepth else {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
         }
         var left = try parseMulDiv(depth: depth + 1)
         while index < tokens.count {
@@ -511,7 +520,8 @@ private struct Parser {
 
     private mutating func parseMulDiv(depth: Int) throws -> FilterExpr.Node {
         guard depth <= FilterExprEvaluator.maxRecursionDepth else {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
         }
         var left = try parsePower(depth: depth + 1)
         while index < tokens.count {
@@ -540,7 +550,8 @@ private struct Parser {
 
     private mutating func parsePower(depth: Int) throws -> FilterExpr.Node {
         guard depth <= FilterExprEvaluator.maxRecursionDepth else {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
         }
         let base = try parseUnary(depth: depth + 1)
         if index < tokens.count, case .caret = tokens[index] {
@@ -554,7 +565,8 @@ private struct Parser {
 
     private mutating func parseUnary(depth: Int) throws -> FilterExpr.Node {
         guard depth <= FilterExprEvaluator.maxRecursionDepth else {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
         }
         if index < tokens.count {
             switch tokens[index] {
@@ -575,19 +587,20 @@ private struct Parser {
 
     private mutating func parsePrimary(depth: Int) throws -> FilterExpr.Node {
         guard depth <= FilterExprEvaluator.maxRecursionDepth else {
-            throw FFmpegError.unsupportedFilter("Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
+            throw FFmpegError.unsupportedFilter(
+                "Expression '\(source)' exceeds recursion limit (\(FilterExprEvaluator.maxRecursionDepth))")
         }
         guard index < tokens.count else {
             throw FFmpegError.unsupportedFilter("Unexpected end of expression '\(source)'")
         }
 
         switch tokens[index] {
-        case let .number(value):
+        case .number(let value):
             index += 1
             try bumpNodeCount()
             return .number(value)
 
-        case let .identifier(name):
+        case .identifier(let name):
             index += 1
             if index < tokens.count, case .lParen = tokens[index] {
                 index += 1
@@ -609,12 +622,14 @@ private struct Parser {
                             index += 1
                             break
                         }
-                        throw FFmpegError.unsupportedFilter("Expected ',' or ')' in function '\(name)' in '\(source)'")
+                        throw FFmpegError.unsupportedFilter(
+                            "Expected ',' or ')' in function '\(name)' in '\(source)'")
                     }
                 }
                 let lower = name.lowercased()
                 guard let arity = Self.supportedFunctions[lower], arity.contains(args.count) else {
-                    throw FFmpegError.unsupportedFilter("Unsupported function '\(name)' with \(args.count) args in '\(source)'")
+                    throw FFmpegError.unsupportedFilter(
+                        "Unsupported function '\(name)' with \(args.count) args in '\(source)'")
                 }
                 try bumpNodeCount()
                 return .call(lower, args)

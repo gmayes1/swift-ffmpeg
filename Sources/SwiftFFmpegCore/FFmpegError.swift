@@ -26,7 +26,8 @@ public enum FFmpegError: Error, LocalizedError, Sendable {
 
     public var exitCode: Int32 {
         switch self {
-        case .invalidArguments, .unsupportedOption, .missingInput, .missingOutput, .missingDimensions, .invalidDimensions:
+        case .invalidArguments, .unsupportedOption, .missingInput, .missingOutput, .missingDimensions,
+            .invalidDimensions:
             64
         default:
             1
@@ -35,45 +36,45 @@ public enum FFmpegError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case let .invalidArguments(message):
+        case .invalidArguments(let message):
             "Invalid arguments: \(message)"
-        case let .unsupportedOption(message):
+        case .unsupportedOption(let message):
             "Unsupported option: \(message)"
         case .missingInput:
             "Missing input (-i <input>)."
         case .missingOutput:
             "Missing output destination."
-        case let .outputAlreadyExists(path):
+        case .outputAlreadyExists(let path):
             "Output file already exists: \(path). Use -y to overwrite."
-        case let .outputCancelledExisting(path):
+        case .outputCancelledExisting(let path):
             "File '\(path)' already exists. Exiting."
-        case let .inputNotFound(path):
+        case .inputNotFound(let path):
             "Input file not found or unreadable: \(path)"
-        case let .unsupportedFormat(name):
+        case .unsupportedFormat(let name):
             "Unsupported format: \(name)"
-        case let .unsupportedCodec(name):
+        case .unsupportedCodec(let name):
             "Unsupported codec: \(name)"
-        case let .unsupportedPixelFormat(name):
+        case .unsupportedPixelFormat(let name):
             "Unsupported pixel format: \(name)"
-        case let .unsupportedSampleFormat(name):
+        case .unsupportedSampleFormat(let name):
             "Unsupported sample format: \(name)"
-        case let .unsupportedFilter(name):
+        case .unsupportedFilter(let name):
             "Unsupported filter: \(name)"
         case .incompletePixelData:
             "Input stream ended mid-pixel or with incomplete frame data."
-        case let .invalidDimensions(value):
+        case .invalidDimensions(let value):
             "Invalid dimensions '\(value)'. Expected WxH (e.g. 1920x1080)."
         case .missingDimensions:
             "Raw video input size (-s WxH) or geometry change dimensions are required."
-        case let .ioError(operation, code):
+        case .ioError(let operation, let code):
             "I/O failure during \(operation): \(code.localizedDescription)"
-        case let .vImageError(code):
+        case .vImageError(let code):
             "Accelerate vImage conversion failed with status \(code)."
-        case let .mediaFailure(message):
+        case .mediaFailure(let message):
             message
         case .changedTrackInventory:
             "The export changed the number or media types of the tracks."
-        case let .noMatchingStream(spec):
+        case .noMatchingStream(let spec):
             "Stream specifier '\(spec)' matched no streams in input."
         }
     }

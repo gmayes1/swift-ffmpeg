@@ -30,7 +30,9 @@ public enum SubtitleDocument {
         case "vtt", "webvtt":
             var out = ["WEBVTT", ""]
             for cue in cues {
-                out.append("\(formatTimestamp(cue.startSeconds, decimal: ".")) --> \(formatTimestamp(cue.endSeconds, decimal: "."))")
+                out.append(
+                    "\(formatTimestamp(cue.startSeconds, decimal: ".")) --> \(formatTimestamp(cue.endSeconds, decimal: "."))"
+                )
                 out.append(cue.text)
                 out.append("")
             }
@@ -56,11 +58,13 @@ public enum SubtitleDocument {
             }
             return out.joined(separator: "\n") + "\n"
 
-        default: // srt
+        default:  // srt
             var out: [String] = []
             for (idx, cue) in cues.enumerated() {
                 out.append("\(idx + 1)")
-                out.append("\(formatTimestamp(cue.startSeconds, decimal: ",")) --> \(formatTimestamp(cue.endSeconds, decimal: ","))")
+                out.append(
+                    "\(formatTimestamp(cue.startSeconds, decimal: ",")) --> \(formatTimestamp(cue.endSeconds, decimal: ","))"
+                )
                 out.append(cue.text)
                 out.append("")
             }
@@ -69,7 +73,8 @@ public enum SubtitleDocument {
     }
 
     private static func parseSRTOrVTT(_ raw: String) -> [SubtitleCue] {
-        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(
+            of: "\r", with: "\n")
         let blocks = normalized.components(separatedBy: "\n\n")
         var cues: [SubtitleCue] = []
 
@@ -80,9 +85,12 @@ public enum SubtitleDocument {
             let sides = timingLine.components(separatedBy: "-->")
             guard sides.count == 2 else { continue }
             let startStr = sides[0].trimmingCharacters(in: .whitespaces)
-            let endStr = sides[1].trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
+            let endStr =
+                sides[1].trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init)
+                ?? ""
             guard let start = parseTimestamp(startStr), let end = parseTimestamp(endStr) else { continue }
-            let text = lines[(timingIndex + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = lines[(timingIndex + 1)...].joined(separator: "\n").trimmingCharacters(
+                in: .whitespacesAndNewlines)
             cues.append(SubtitleCue(startSeconds: start, endSeconds: end, text: text))
         }
         return cues
@@ -98,8 +106,9 @@ public enum SubtitleDocument {
                 String($0).trimmingCharacters(in: .whitespaces)
             }
             guard fields.count == 10,
-                  let start = parseTimestamp(fields[1]),
-                  let end = parseTimestamp(fields[2]) else { continue }
+                let start = parseTimestamp(fields[1]),
+                let end = parseTimestamp(fields[2])
+            else { continue }
             let text = fields[9].replacingOccurrences(of: "\\N", with: "\n")
             cues.append(SubtitleCue(startSeconds: start, endSeconds: end, text: text))
         }
@@ -146,7 +155,10 @@ public enum SubtitlePipeline {
         }
 
         let rendered = SubtitleDocument.render(cues, format: outExt)
-        guard let dest = try OutputStaging.prepareDestination(path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: true) else {
+        guard
+            let dest = try OutputStaging.prepareDestination(
+                path: job.outputPath, overwrite: job.overwriteExisting, allowPipe: true)
+        else {
             FileHandle.standardOutput.write(Data(rendered.utf8))
             return
         }
@@ -184,7 +196,7 @@ public enum SubtitlePipeline {
                 ] as CFDictionary,
             ] as CFDictionary,
             kCMTextFormatDescriptionExtension_FontTable: [
-                "1": "Sans-Serif",
+                "1": "Sans-Serif"
             ] as CFDictionary,
             kCMTextFormatDescriptionExtension_HorizontalJustification: NSNumber(value: Int8(1)),
             kCMTextFormatDescriptionExtension_VerticalJustification: NSNumber(value: Int8(-1)),
@@ -215,21 +227,24 @@ public enum SubtitlePipeline {
 
         var block: CMBlockBuffer?
         let total = payload.count
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: total,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: total,
-            flags: 0,
-            blockBufferOut: &block
-        ) == noErr, let block else { return nil }
+        guard
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: total,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: total,
+                flags: 0,
+                blockBufferOut: &block
+            ) == noErr, let block
+        else { return nil }
 
         let copyStatus = payload.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: total)
+            return CMBlockBufferReplaceDataBytes(
+                with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: total)
         }
         guard copyStatus == noErr else { return nil }
 
@@ -240,24 +255,30 @@ public enum SubtitlePipeline {
         )
         var sampleSize = total
         var sb: CMSampleBuffer?
-        guard CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: block,
-            formatDescription: formatDescription,
-            sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sb
-        ) == noErr, let sb else { return nil }
+        guard
+            CMSampleBufferCreateReady(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: block,
+                formatDescription: formatDescription,
+                sampleCount: 1,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleSizeEntryCount: 1,
+                sampleSizeArray: &sampleSize,
+                sampleBufferOut: &sb
+            ) == noErr, let sb
+        else { return nil }
         return CMReadySampleBuffer(unsafeBuffer: sb)
     }
 
     private static func extractSubtitlesFromContainer(url: URL) async throws -> [SubtitleCue] {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.load(.tracks)
-        guard let subTrack = tracks.first(where: { [.subtitle, .text, .closedCaption].contains($0.mediaType) }) else {
+        guard
+            let subTrack = tracks.first(where: {
+                [.subtitle, .text, .closedCaption].contains($0.mediaType)
+            })
+        else {
             throw FFmpegError.noMatchingStream("0:s:0")
         }
         let reader = try AVAssetReader(asset: asset)
@@ -274,8 +295,12 @@ public enum SubtitlePipeline {
                 guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return nil }
                 var length = 0
                 var ptr: UnsafeMutablePointer<CChar>?
-                guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &ptr) == noErr,
-                      let ptr, length >= 2 else { return nil }
+                guard
+                    CMBlockBufferGetDataPointer(
+                        block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length,
+                        dataPointerOut: &ptr) == noErr,
+                    let ptr, length >= 2
+                else { return nil }
                 // 3GPP tx3g starts with 2-byte big-endian text length
                 let b0 = UInt8(bitPattern: ptr[0])
                 let b1 = UInt8(bitPattern: ptr[1])
