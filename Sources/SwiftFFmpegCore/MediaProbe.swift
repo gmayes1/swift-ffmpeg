@@ -407,6 +407,24 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "iff" {
             return try V09Formats.probeIFF(url: url)
         }
+        if ext == "pfm" {
+            return try V10Formats.probePFM(url: url)
+        }
+        if ext == "psd" {
+            return try V10Formats.probePSD(url: url)
+        }
+        if ext == "dds" {
+            return try V10Formats.probeDDS(url: url)
+        }
+        if ext == "exr" {
+            return try V10Formats.probeEXR(url: url)
+        }
+        if ext == "dpx" {
+            return try V10Formats.probeDPX(url: url)
+        }
+        if ext == "fits" || ext == "fit" {
+            return try V10Formats.probeFITS(url: url)
+        }
 
         var tempSymlinkDir: URL?
         defer {

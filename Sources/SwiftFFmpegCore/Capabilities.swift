@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.9.0"
+    public static let version = "1.0.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -54,6 +54,10 @@ public enum Capabilities {
         .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", canDemux: true, canMux: true),
         .init(name: "caf", description: "Apple Core Audio Format", canDemux: true, canMux: true),
         .init(name: "concat", description: "Virtual concatenation script", canDemux: true, canMux: false),
+        .init(name: "dds_pipe", description: "piped dds sequence", canDemux: true, canMux: false),
+        .init(name: "dpx_pipe", description: "piped dpx sequence", canDemux: true, canMux: false),
+        .init(name: "exr_pipe", description: "piped exr sequence", canDemux: true, canMux: false),
+        .init(name: "fits", description: "Flexible Image Transport System", canDemux: true, canMux: false),
         .init(
             name: "dash", description: "MPEG-DASH (Dynamic Adaptive Streaming over HTTP)", canDemux: true, canMux: true),
         .init(
@@ -104,6 +108,8 @@ public enum Capabilities {
         .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
         .init(name: "pbm_pipe", description: "piped pbm sequence", canDemux: true, canMux: true),
         .init(name: "pcx_pipe", description: "piped pcx sequence", canDemux: true, canMux: false),
+        .init(name: "pfm_pipe", description: "piped pfm sequence", canDemux: true, canMux: true),
+        .init(name: "psd_pipe", description: "piped psd sequence", canDemux: true, canMux: false),
         .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
         .init(name: "png", description: "PNG image", canDemux: true, canMux: true),
         .init(name: "ppm", description: "PPM (Portable PixelMap) image", canDemux: true, canMux: true),
@@ -122,6 +128,7 @@ public enum Capabilities {
         .init(
             name: "s32le", description: "PCM signed 32-bit little-endian", canDemux: false, canMux: true),
         .init(name: "s8", description: "PCM signed 8-bit", canDemux: false, canMux: true),
+        .init(name: "sbv", description: "YouTube SubViewer subtitle", canDemux: false, canMux: true),
         .init(name: "sgi_pipe", description: "piped sgi sequence", canDemux: true, canMux: false),
         .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
         .init(name: "tiff", description: "TIFF image", canDemux: true, canMux: true),
@@ -312,6 +319,21 @@ public enum Capabilities {
             name: "sol_dpcm", description: "DPCM Sol (pure Swift)", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
+            name: "adpcm_yamaha", description: "ADPCM Yamaha AICA (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "pcm_u16be", description: "PCM unsigned 16-bit big-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_u24be", description: "PCM unsigned 24-bit big-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_u32be", description: "PCM unsigned 32-bit big-endian (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pfm", description: "PFM (Portable FloatMap) HDR image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -371,6 +393,20 @@ public enum Capabilities {
         .init(name: "solarize", signature: "V->V", description: "Apply Sabattier solarization effect."),
         .init(name: "stereowiden", signature: "A->A", description: "Apply stereo widening effect."),
         .init(name: "threshold", signature: "V->V", description: "Threshold first video stream."),
+        .init(name: "aclip", signature: "A->A", description: "Hard clip audio samples."),
+        .init(
+            name: "acontrast", signature: "A->A",
+            description: "Simple audio dynamic range compression/expansion filter."),
+        .init(name: "adeclick", signature: "A->A", description: "Remove impulsive noise from input audio."),
+        .init(name: "adynamicsmooth", signature: "A->A", description: "Apply Dynamic Smoothing of input audio."),
+        .init(name: "areverse", signature: "A->A", description: "Reverse an audio clip."),
+        .init(name: "bs2b", signature: "A->A", description: "Bauer stereo-to-binaural filter."),
+        .init(name: "despill", signature: "V->V", description: "Despill video."),
+        .init(name: "emboss", signature: "V->V", description: "Apply emboss convolution filter."),
+        .init(name: "exposure", signature: "V->V", description: "Adjust exposure of the video stream."),
+        .init(name: "kirsch", signature: "V->V", description: "Apply kirsch operator."),
+        .init(name: "laplacian", signature: "V->V", description: "Apply laplacian edge operator."),
+        .init(name: "monochrome", signature: "V->V", description: "Convert video to gray using custom color filter."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
@@ -617,6 +653,7 @@ public enum Capabilities {
         """
         Supported file protocols:
         Input:
+          cache
           concat
           crypto
           data
@@ -628,6 +665,7 @@ public enum Capabilities {
           rtmp
           rtp
           rtsp
+          sha256
           subfile
           tcp
           tee

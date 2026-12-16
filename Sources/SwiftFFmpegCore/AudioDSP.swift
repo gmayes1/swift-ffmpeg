@@ -44,6 +44,12 @@ public enum AudioFilter: Sendable {
     case stereowiden(drymix: Float, crossfeed: Float)
     case crystalizer(intensity: Float)
     case asoftclip(param: Float)
+    case areverse
+    case acontrast(contrast: Float)
+    case adynamicsmooth
+    case aclip(minVal: Float, maxVal: Float)
+    case adeclick(threshold: Float)
+    case bs2b(feed: Float)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -328,6 +334,29 @@ public enum AudioFilter: Sendable {
                 let p = Float(max(0.1, min(10.0, Double(kv["param"] ?? "1.0") ?? 1.0)))
                 filters.append(.asoftclip(param: p))
 
+            case "areverse":
+                filters.append(.areverse)
+
+            case "acontrast":
+                let c = Float(max(0.0, min(100.0, Double(kv["contrast"] ?? positional.first ?? "33") ?? 33)))
+                filters.append(.acontrast(contrast: c))
+
+            case "adynamicsmooth":
+                filters.append(.adynamicsmooth)
+
+            case "aclip":
+                let lo = Float(max(-1.0, min(0.0, Double(kv["min"] ?? "-0.9") ?? -0.9)))
+                let hi = Float(max(0.0, min(1.0, Double(kv["max"] ?? "0.9") ?? 0.9)))
+                filters.append(.aclip(minVal: lo, maxVal: hi))
+
+            case "adeclick":
+                let t = Float(max(0.05, min(1.0, Double(kv["t"] ?? "0.5") ?? 0.5)))
+                filters.append(.adeclick(threshold: t))
+
+            case "bs2b":
+                let feed = Float(max(0.0, min(0.5, Double(kv["feed"] ?? "0.25") ?? 0.25)))
+                filters.append(.bs2b(feed: feed))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -394,6 +423,12 @@ public final class AudioDSPProcessor {
         case stereowiden(drymix: Float, crossfeed: Float)
         case crystalizer(intensity: Float, prev: Float)
         case asoftclip(param: Float)
+        case areverse
+        case acontrast(contrast: Float)
+        case adynamicsmooth(prev: Float)
+        case aclip(minVal: Float, maxVal: Float)
+        case adeclick(threshold: Float)
+        case bs2b(feed: Float)
     }
 
     private var stages: [Stage] = []
@@ -546,6 +581,18 @@ public final class AudioDSPProcessor {
                 stages.append(.crystalizer(intensity: i, prev: 0))
             case .asoftclip(let p):
                 stages.append(.asoftclip(param: p))
+            case .areverse:
+                stages.append(.areverse)
+            case .acontrast(let c):
+                stages.append(.acontrast(contrast: c))
+            case .adynamicsmooth:
+                stages.append(.adynamicsmooth(prev: 0))
+            case .aclip(let lo, let hi):
+                stages.append(.aclip(minVal: lo, maxVal: hi))
+            case .adeclick(let t):
+                stages.append(.adeclick(threshold: t))
+            case .bs2b(let feed):
+                stages.append(.bs2b(feed: feed))
             }
         }
     }
@@ -1001,6 +1048,60 @@ public final class AudioDSPProcessor {
             case .asoftclip(let param):
                 for i in samples.indices {
                     samples[i] = tanhf(samples[i] * param) / max(0.01, tanhf(param))
+                }
+
+            case .areverse:
+                if inputFrames > 1 {
+                    for f in 0..<(inputFrames / 2) {
+                        let opp = inputFrames - 1 - f
+                        for c in 0..<channels {
+                            samples.swapAt(f * channels + c, opp * channels + c)
+                        }
+                    }
+                }
+
+            case .acontrast(let contrast):
+                let k = contrast / 100.0
+                for i in samples.indices {
+                    let s = samples[i]
+                    samples[i] = max(-1.0, min(1.0, sinf(s * .pi * 0.5) * k + s * (1.0 - k)))
+                }
+
+            case .adynamicsmooth(var prev):
+                for i in samples.indices {
+                    let diff = samples[i] - prev
+                    let maxStep: Float = 0.25
+                    if abs(diff) > maxStep {
+                        samples[i] = prev + (diff > 0 ? maxStep : -maxStep)
+                    }
+                    prev = samples[i]
+                }
+                stages[idx] = .adynamicsmooth(prev: prev)
+
+            case .aclip(let lo, let hi):
+                for i in samples.indices {
+                    samples[i] = max(lo, min(hi, samples[i]))
+                }
+
+            case .adeclick(let thr):
+                if samples.count >= 3 {
+                    for i in 1..<(samples.count - 1) {
+                        let avg = 0.5 * (samples[i - 1] + samples[i + 1])
+                        if abs(samples[i] - avg) > thr {
+                            samples[i] = avg
+                        }
+                    }
+                }
+
+            case .bs2b(let feed):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let l = samples[base]
+                        let r = samples[base + 1]
+                        samples[base] = max(-1.0, min(1.0, l * (1.0 - feed) + r * feed))
+                        samples[base + 1] = max(-1.0, min(1.0, r * (1.0 - feed) + l * feed))
+                    }
                 }
             }
         }

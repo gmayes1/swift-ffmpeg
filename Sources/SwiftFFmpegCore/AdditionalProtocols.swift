@@ -114,4 +114,17 @@ public enum AdditionalProtocols {
     public static func md5ProtocolHex(_ data: Data) -> String {
         Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+
+    public static func sha256ProtocolHex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func readCached(sourceURL: URL, cacheFile: URL) throws -> Data {
+        if FileManager.default.fileExists(atPath: cacheFile.path) {
+            return try Data(contentsOf: cacheFile)
+        }
+        let data = try Data(contentsOf: sourceURL)
+        try data.write(to: cacheFile)
+        return data
+    }
 }
