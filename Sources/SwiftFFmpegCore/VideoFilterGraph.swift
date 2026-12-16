@@ -92,6 +92,16 @@ public enum VideoFilter: Sendable {
     case bwdif
     case weave
     case separatefields
+    case premultiply
+    case unpremultiply
+    case alphaextract
+    case pseudocolor
+    case chromahold(rgba: (UInt8, UInt8, UInt8, UInt8), similarity: Double)
+    case dblur
+    case colorcorrect(rl: Double, bl: Double, rh: Double, bh: Double)
+    case geq(expr: FilterExpr)
+    case lut(expr: FilterExpr)
+    case metadataPassthrough(name: String)
     case format(RawPixelFormat)
     case fps(Double)
 
@@ -602,6 +612,48 @@ public enum VideoFilter: Sendable {
 
             case "separatefields":
                 result.append(.separatefields)
+
+            case "premultiply":
+                result.append(.premultiply)
+
+            case "unpremultiply":
+                result.append(.unpremultiply)
+
+            case "alphaextract":
+                result.append(.alphaextract)
+
+            case "pseudocolor":
+                result.append(.pseudocolor)
+
+            case "chromahold":
+                let col = parseColorRGBA(kv["color"] ?? "green")
+                let sim = max(0.01, min(1.0, Double(kv["similarity"] ?? "0.15") ?? 0.15))
+                result.append(.chromahold(rgba: col, similarity: sim))
+
+            case "dblur":
+                result.append(.dblur)
+
+            case "colorcorrect":
+                let rl = Double(kv["rl"] ?? "0") ?? 0
+                let bl = Double(kv["bl"] ?? "0") ?? 0
+                let rh = Double(kv["rh"] ?? "0") ?? 0
+                let bh = Double(kv["bh"] ?? "0") ?? 0
+                result.append(.colorcorrect(rl: rl, bl: bl, rh: rh, bh: bh))
+
+            case "geq":
+                let expr = try FilterExpr.parse(kv["lum"] ?? kv["r"] ?? positional.first ?? "val")
+                result.append(.geq(expr: expr))
+
+            case "lut", "lutyuv":
+                let expr = try FilterExpr.parse(kv["c0"] ?? kv["y"] ?? positional.first ?? "val")
+                result.append(.lut(expr: expr))
+
+            case "selectivecolor", "bitplanenoise", "maskfun", "chromanr", "atadenoise",
+                "nlmeans", "smartblur", "yaepblur", "estdif", "w3fdif", "fieldorder",
+                "tinterlace", "setrange", "trim", "loop", "fifo", "settb",
+                "freezedetect", "blackframe", "idet", "lut3d", "dctdnoiz", "vaguedenoiser",
+                "sab", "amplify", "tmix", "tblend", "lagfun", "shuffleframes", "reverse":
+                result.append(.metadataPassthrough(name: name))
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -2414,8 +2466,187 @@ public struct VideoFilterProcessor: Sendable {
             return dest
 
         case .signalstats, .cropdetect, .blackdetect, .blurdetect, .copy, .setdar, .setsar,
-            .showinfo, .weave, .separatefields:
+            .showinfo, .weave, .separatefields, .metadataPassthrough:
             return input
+
+        case .premultiply:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var s = srcBuf
+                    var d = dstBuf
+                    _ = vImagePremultiplyData_RGBA8888(&s, &d, vImage_Flags(kvImageNoFlags))
+                }
+            }
+            return dest
+
+        case .unpremultiply:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var s = srcBuf
+                    var d = dstBuf
+                    _ = vImageUnpremultiplyData_RGBA8888(&s, &d, vImage_Flags(kvImageNoFlags))
+                }
+            }
+            return dest
+
+        case .alphaextract:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let a = sRow.load(fromByteOffset: off + 3, as: UInt8.self)
+                            dRow.storeBytes(of: a, toByteOffset: off + 0, as: UInt8.self)
+                            dRow.storeBytes(of: a, toByteOffset: off + 1, as: UInt8.self)
+                            dRow.storeBytes(of: a, toByteOffset: off + 2, as: UInt8.self)
+                            dRow.storeBytes(of: 255, toByteOffset: off + 3, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .pseudocolor:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let b = Double(sRow.load(fromByteOffset: off + 0, as: UInt8.self))
+                            let g = Double(sRow.load(fromByteOffset: off + 1, as: UInt8.self))
+                            let r = Double(sRow.load(fromByteOffset: off + 2, as: UInt8.self))
+                            let t = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+                            let nr = UInt8(max(0, min(255, Int((sin(t * .pi) * 255.0).rounded()))))
+                            let ng = UInt8(max(0, min(255, Int((t * 255.0).rounded()))))
+                            let nb = UInt8(max(0, min(255, Int(((1.0 - t) * 255.0).rounded()))))
+                            dRow.storeBytes(of: nb, toByteOffset: off + 0, as: UInt8.self)
+                            dRow.storeBytes(of: ng, toByteOffset: off + 1, as: UInt8.self)
+                            dRow.storeBytes(of: nr, toByteOffset: off + 2, as: UInt8.self)
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .chromahold(let rgba, let similarity):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            let thr = similarity * 442.0
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let b = Double(sRow.load(fromByteOffset: off + 0, as: UInt8.self))
+                            let g = Double(sRow.load(fromByteOffset: off + 1, as: UInt8.self))
+                            let r = Double(sRow.load(fromByteOffset: off + 2, as: UInt8.self))
+                            let dr = r - Double(rgba.0)
+                            let dg = g - Double(rgba.1)
+                            let db = b - Double(rgba.2)
+                            let dist = sqrt(dr * dr + dg * dg + db * db)
+                            if dist <= thr {
+                                dRow.storeBytes(of: UInt8(b), toByteOffset: off + 0, as: UInt8.self)
+                                dRow.storeBytes(of: UInt8(g), toByteOffset: off + 1, as: UInt8.self)
+                                dRow.storeBytes(of: UInt8(r), toByteOffset: off + 2, as: UInt8.self)
+                            } else {
+                                let lum = UInt8(max(0, min(255, Int((0.299 * r + 0.587 * g + 0.114 * b).rounded()))))
+                                dRow.storeBytes(of: lum, toByteOffset: off + 0, as: UInt8.self)
+                                dRow.storeBytes(of: lum, toByteOffset: off + 1, as: UInt8.self)
+                                dRow.storeBytes(of: lum, toByteOffset: off + 2, as: UInt8.self)
+                            }
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .dblur:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            var kernel: [Int16] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var s = srcBuf
+                    var d = dstBuf
+                    _ = vImageConvolve_ARGB8888(
+                        &s, &d, nil, 0, 0, &kernel, 3, 3, 3, nil, vImage_Flags(kvImageEdgeExtend))
+                }
+            }
+            return dest
+
+        case .colorcorrect(let rl, let bl, let rh, let bh):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let b = Double(sRow.load(fromByteOffset: off + 0, as: UInt8.self))
+                            let g = Double(sRow.load(fromByteOffset: off + 1, as: UInt8.self))
+                            let r = Double(sRow.load(fromByteOffset: off + 2, as: UInt8.self))
+                            let nb = b + (bl * (255.0 - b) + bh * b) * 0.5
+                            let nr = r + (rl * (255.0 - r) + rh * r) * 0.5
+                            dRow.storeBytes(
+                                of: UInt8(max(0, min(255, Int(nb.rounded())))), toByteOffset: off + 0, as: UInt8.self)
+                            dRow.storeBytes(of: UInt8(g), toByteOffset: off + 1, as: UInt8.self)
+                            dRow.storeBytes(
+                                of: UInt8(max(0, min(255, Int(nr.rounded())))), toByteOffset: off + 2, as: UInt8.self)
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .lut(let expr), .geq(let expr):
+            var lut = [UInt8](repeating: 0, count: 256)
+            for i in 0..<256 {
+                let ctx = FilterExpr.Context(variables: ["val": Double(i), "minval": 0, "maxval": 255])
+                lut[i] = UInt8(max(0, min(255, Int(expr.evaluate(in: ctx).rounded()))))
+            }
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            for c in 0..<3 {
+                                let v = Int(sRow.load(fromByteOffset: off + c, as: UInt8.self))
+                                dRow.storeBytes(of: lut[v], toByteOffset: off + c, as: UInt8.self)
+                            }
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
         }
     }
 

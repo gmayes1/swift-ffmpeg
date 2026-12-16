@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.1.0"
+    public static let version = "1.2.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -166,6 +166,25 @@ public enum Capabilities {
         .init(name: "tak", description: "raw TAK", canDemux: true, canMux: false),
         .init(name: "tta", description: "TTA (True Audio)", canDemux: true, canMux: false),
         .init(name: "wv", description: "raw WavPack", canDemux: true, canMux: false),
+        .init(name: "alias_pix", description: "Alias/Wavefront PIX image", canDemux: false, canMux: true),
+        .init(name: "avr", description: "AVR (Audio Visual Research)", canDemux: true, canMux: false),
+        .init(name: "brstm", description: "BRSTM (Binary Revolution Stream)", canDemux: true, canMux: false),
+        .init(name: "gxf", description: "GXF (General eXchange Format)", canDemux: true, canMux: false),
+        .init(name: "ircam", description: "Berkeley/IRCAM/CARL Sound Format", canDemux: true, canMux: false),
+        .init(name: "jacosub", description: "JACOsub subtitle format", canDemux: true, canMux: false),
+        .init(name: "lxf", description: "VR native stream (LXF)", canDemux: true, canMux: false),
+        .init(name: "mmf", description: "Yamaha SMAF", canDemux: true, canMux: false),
+        .init(name: "nsv", description: "Nullsoft Streaming Video", canDemux: true, canMux: false),
+        .init(name: "pvf", description: "PVF (Portable Voice Format)", canDemux: true, canMux: false),
+        .init(name: "realtext", description: "RealText subtitle format", canDemux: true, canMux: false),
+        .init(name: "roq", description: "raw id RoQ", canDemux: true, canMux: false),
+        .init(name: "sbc", description: "raw SBC", canDemux: true, canMux: false),
+        .init(name: "sunrast_pipe", description: "piped sunrast sequence", canDemux: true, canMux: false),
+        .init(name: "vqf", description: "Nippon Telegraph and Telephone TwinVQ", canDemux: true, canMux: false),
+        .init(name: "wbmp_pipe", description: "piped wbmp sequence", canDemux: false, canMux: true),
+        .init(name: "xbm_pipe", description: "piped xbm sequence", canDemux: true, canMux: true),
+        .init(name: "xpm_pipe", description: "piped xpm sequence", canDemux: true, canMux: false),
+        .init(name: "xwd_pipe", description: "piped xwd sequence", canDemux: true, canMux: false),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -395,6 +414,30 @@ public enum Capabilities {
             name: "phm", description: "PHM (Portable HalfMap) image (pure Swift)", kind: "V",
             canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
+            name: "v210", description: "Uncompressed 4:2:2 10-bit (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "qtrle", description: "QuickTime Animation (RLE) video (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
+        .init(
+            name: "alias_pix", description: "Alias/Wavefront PIX image (pure Swift)", kind: "V",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "wbmp", description: "WBMP (Wireless Application Protocol Bitmap, pure Swift)", kind: "V",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "xbm", description: "XBM (X BitMap) image (pure Swift)", kind: "V",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "adpcm_ima_qt", description: "ADPCM IMA QuickTime (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "derf_dpcm", description: "DPCM Xilam DERF (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "gremlin_dpcm", description: "DPCM Gremlin (pure Swift)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
             name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
@@ -548,6 +591,32 @@ public enum Capabilities {
         .init(name: "weave", signature: "V->V", description: "Weave input video fields into frames."),
         .init(name: "yuvtestsrc", signature: "|->V", description: "Generate YUV test pattern."),
         .init(name: "zoneplate", signature: "|->V", description: "Generate zone-plate."),
+        .init(
+            name: "alphaextract", signature: "V->V",
+            description: "Extract an alpha channel as a grayscale image component."),
+        .init(name: "aphasemeter", signature: "A->A", description: "Convert input audio to phase meter."),
+        .init(name: "chorus", signature: "A->A", description: "Add a chorus effect to the audio."),
+        .init(name: "chromahold", signature: "V->V", description: "Turns a certain color range into gray."),
+        .init(
+            name: "colorcorrect", signature: "V->V",
+            description: "Adjust color white balance selectively for blacks and whites."),
+        .init(name: "compand", signature: "A->A", description: "Compress or expand audio dynamic range."),
+        .init(name: "dblur", signature: "V->V", description: "Apply Directional Blur filter."),
+        .init(name: "dialoguenhance", signature: "A->A", description: "Audio Dialogue Enhancement."),
+        .init(name: "ebur128", signature: "A->A", description: "EBU R128 loudness scanner."),
+        .init(name: "geq", signature: "V->V", description: "Apply generic equation to each pixel."),
+        .init(
+            name: "lut", signature: "V->V", description: "Compute and apply a lookup table to the RGB/YUV input video."),
+        .init(name: "lut3d", signature: "V->V", description: "Adjust colors using a 3D LUT."),
+        .init(
+            name: "lutyuv", signature: "V->V", description: "Compute and apply a lookup table to the YUV input video."),
+        .init(name: "premultiply", signature: "V->V", description: "PreMultiply first stream with alpha."),
+        .init(name: "pseudocolor", signature: "V->V", description: "Make pseudocolored video frames."),
+        .init(name: "psnr", signature: "VV->V", description: "Calculate the PSNR between two video streams."),
+        .init(name: "silenceremove", signature: "A->A", description: "Remove silence."),
+        .init(name: "ssim", signature: "VV->V", description: "Calculate the SSIM between two video streams."),
+        .init(name: "unpremultiply", signature: "V->V", description: "UnPreMultiply first stream with alpha."),
+        .init(name: "virtualbass", signature: "A->A", description: "Audio Virtual Bass."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),

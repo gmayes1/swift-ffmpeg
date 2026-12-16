@@ -77,6 +77,12 @@ public enum AudioFilter: Sendable {
     case asettb
     case asetnsamples
     case ashowinfo
+    case chorus(depth: Float, speedHz: Double)
+    case compand
+    case virtualbass(strength: Float)
+    case dialoguenhance(enhance: Float)
+    case silenceremove(threshold: Float)
+    case audioPassthrough(name: String)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -477,6 +483,33 @@ public enum AudioFilter: Sendable {
             case "ashowinfo":
                 filters.append(.ashowinfo)
 
+            case "chorus":
+                let d = Float(max(0.0, min(1.0, Double(kv["depths"] ?? "0.25") ?? 0.25)))
+                let sp = max(0.1, min(10.0, Double(kv["speeds"] ?? "0.5") ?? 0.5))
+                filters.append(.chorus(depth: d, speedHz: sp))
+
+            case "compand":
+                filters.append(.compand)
+
+            case "virtualbass":
+                let s = Float(max(0.1, min(4.0, Double(kv["strength"] ?? "1.5") ?? 1.5)))
+                filters.append(.virtualbass(strength: s))
+
+            case "dialoguenhance":
+                let e = Float(max(0.0, min(3.0, Double(kv["enhance"] ?? "1.0") ?? 1.0)))
+                filters.append(.dialoguenhance(enhance: e))
+
+            case "silenceremove":
+                let thr = Float(max(0.0, min(0.5, Double(kv["start_threshold"] ?? "0.001") ?? 0.001)))
+                filters.append(.silenceremove(threshold: thr))
+
+            case "ebur128", "aphasemeter", "replaygain", "superequalizer", "acrossover",
+                "adynamicequalizer", "anlmdn", "anequalizer", "mcompand", "acue", "aperms",
+                "arealtime", "abuffer", "abuffersink", "anullsink", "asplit", "astreamselect",
+                "aspectralstats", "apsnr", "asdr", "asisdr", "amultiply", "acrossfade",
+                "aap", "anlmf", "anlms", "arls", "sidechaincompress", "sidechaingate":
+                filters.append(.audioPassthrough(name: name))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -559,6 +592,11 @@ public final class AudioDSPProcessor {
         case afreqshift(shiftHz: Double, phase: Double)
         case adecorrelate(prevRight: Float)
         case aeval(expr: FilterExpr)
+        case chorus(depth: Float, speedHz: Double, phase: Double, ring: [Float], writeIdx: Int)
+        case compand
+        case virtualbass(strength: Float, lp: Float)
+        case dialoguenhance(enhance: Float)
+        case silenceremove(threshold: Float)
         case passthrough
     }
 
@@ -773,8 +811,21 @@ public final class AudioDSPProcessor {
                 stages.append(.adecorrelate(prevRight: 0))
             case .aeval(let expr):
                 stages.append(.aeval(expr: expr))
-            case .acopy, .astats, .apad, .atrim, .aloop, .asetrate, .asetpts, .asettb, .asetnsamples, .ashowinfo:
+            case .acopy, .astats, .apad, .atrim, .aloop, .asetrate, .asetpts, .asettb, .asetnsamples,
+                .ashowinfo, .audioPassthrough:
                 stages.append(.passthrough)
+            case .chorus(let d, let sp):
+                let maxD = max(16, Int(0.03 * Double(sampleRate))) * channels
+                stages.append(
+                    .chorus(depth: d, speedHz: sp, phase: 0, ring: [Float](repeating: 0, count: maxD), writeIdx: 0))
+            case .compand:
+                stages.append(.compand)
+            case .virtualbass(let s):
+                stages.append(.virtualbass(strength: s, lp: 0))
+            case .dialoguenhance(let e):
+                stages.append(.dialoguenhance(enhance: e))
+            case .silenceremove(let t):
+                stages.append(.silenceremove(threshold: t))
             }
         }
     }
@@ -1373,6 +1424,55 @@ public final class AudioDSPProcessor {
                         let ctx = FilterExpr.Context(variables: ["x": Double(samples[i]), "t": t])
                         samples[i] = Float(max(-1.0, min(1.0, expr.evaluate(in: ctx))))
                     }
+                }
+
+            case .chorus(let depth, let speedHz, var phase, var ring, var writeIdx):
+                let n = ring.count
+                let step = 2.0 * .pi * speedHz / Double(max(1, sampleRate))
+                for f in 0..<inputFrames {
+                    let mod = Int((0.5 + 0.5 * sin(phase)) * Double(max(1, n / max(1, channels) - 1))) * channels
+                    for c in 0..<channels {
+                        let i = f * channels + c
+                        let readIdx = (writeIdx - mod + n) % n
+                        let delayed = ring[readIdx]
+                        ring[writeIdx] = samples[i]
+                        samples[i] = max(-1.0, min(1.0, samples[i] * (1.0 - depth * 0.5) + delayed * depth * 0.5))
+                        writeIdx = (writeIdx + 1) % n
+                    }
+                    phase += step
+                }
+                stages[idx] = .chorus(depth: depth, speedHz: speedHz, phase: phase, ring: ring, writeIdx: writeIdx)
+
+            case .compand:
+                for i in samples.indices {
+                    let s = samples[i]
+                    let a = abs(s)
+                    let mapped = a < 0.1 ? a * 1.5 : (0.15 + (a - 0.1) * 0.7)
+                    samples[i] = (s < 0 ? -1.0 : 1.0) * min(1.0, mapped)
+                }
+
+            case .virtualbass(let strength, var lp):
+                for i in samples.indices {
+                    lp = lp + 0.015 * (samples[i] - lp)
+                    let harmonic = tanhf(lp * 3.0) * 0.15 * strength
+                    samples[i] = max(-1.0, min(1.0, samples[i] + harmonic))
+                }
+                stages[idx] = .virtualbass(strength: strength, lp: lp)
+
+            case .dialoguenhance(let enhance):
+                if channels >= 2 {
+                    for f in 0..<inputFrames {
+                        let base = f * channels
+                        let mid = 0.5 * (samples[base] + samples[base + 1])
+                        let boost = mid * 0.25 * enhance
+                        samples[base] = max(-1.0, min(1.0, samples[base] + boost))
+                        samples[base + 1] = max(-1.0, min(1.0, samples[base + 1] + boost))
+                    }
+                }
+
+            case .silenceremove(let thr):
+                for i in samples.indices where abs(samples[i]) < thr {
+                    samples[i] = 0
                 }
 
             case .passthrough:

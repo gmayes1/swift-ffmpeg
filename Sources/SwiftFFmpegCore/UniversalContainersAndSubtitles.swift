@@ -195,7 +195,8 @@ public enum UniversalContainersAndSubtitles {
     ]
 
     public static func probeBySignature(url: URL, ext: String) throws -> MediaProbe? {
-        guard let sig = signatures.first(where: { $0.ext == ext }) else { return nil }
+        let all = signatures + V12CodecsAndFormats.extendedSignatures
+        guard let sig = all.first(where: { $0.ext == ext }) else { return nil }
         let data = try Data(contentsOf: url)
         guard data.starts(with: sig.magic) else {
             throw FFmpegError.invalidArguments("Invalid \(sig.formatName) magic bytes")
