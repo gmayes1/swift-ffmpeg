@@ -47,83 +47,15 @@ public enum AudioSampleFormat: String, Sendable {
     }
 }
 
-public enum AudioFilter: Sendable {
-    case anull
-    case volume(Float)
-    case aresample(sampleRate: Int)
-    case aformat(sampleFormat: AudioSampleFormat?, sampleRate: Int?, channels: Int?)
-
-    public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
-        guard let graph, !graph.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return []
-        }
-        var filters: [AudioFilter] = []
-        for rawItem in graph.split(separator: ",") {
-            let item = rawItem.trimmingCharacters(in: .whitespaces)
-            let parts = item.split(separator: "=", maxSplits: 1)
-            let name = String(parts[0]).lowercased()
-            let arg = parts.count > 1 ? String(parts[1]) : ""
-
-            switch name {
-            case "anull":
-                filters.append(.anull)
-            case "volume":
-                guard let factor = parseVolumeFactor(arg) else {
-                    throw FFmpegError.unsupportedFilter("volume=\(arg)")
-                }
-                filters.append(.volume(factor))
-            case "aresample":
-                guard let sr = Int(arg), sr > 0 else {
-                    throw FFmpegError.unsupportedFilter("aresample=\(arg)")
-                }
-                filters.append(.aresample(sampleRate: sr))
-            case "aformat":
-                var fmt: AudioSampleFormat?
-                var sr: Int?
-                var ch: Int?
-                for kv in arg.split(separator: ":") {
-                    let pair = kv.split(separator: "=", maxSplits: 1)
-                    guard pair.count == 2 else { continue }
-                    let k = pair[0].lowercased()
-                    let v = String(pair[1])
-                    switch k {
-                    case "sample_fmts", "f": fmt = AudioSampleFormat(ffmpegFormat: v)
-                    case "sample_rates", "r": sr = Int(v)
-                    case "channel_layouts", "c":
-                        if v.lowercased() == "mono" { ch = 1 }
-                        else if v.lowercased() == "stereo" { ch = 2 }
-                        else { ch = Int(v) }
-                    default: break
-                    }
-                }
-                filters.append(.aformat(sampleFormat: fmt, sampleRate: sr, channels: ch))
-            default:
-                throw FFmpegError.unsupportedFilter(item)
-            }
-        }
-        return filters
-    }
-
-    private static func parseVolumeFactor(_ text: String) -> Float? {
-        let lower = text.trimmingCharacters(in: .whitespaces).lowercased()
-        if lower.hasSuffix("db") {
-            let numPart = lower.dropLast(2)
-            guard let db = Float(numPart) else { return nil }
-            return powf(10.0, db / 20.0)
-        }
-        return Float(lower)
-    }
-}
-
-private struct PCMWriteScratch {
-    var scaled: [Float] = []
-    var u8: [UInt8] = []
-    var i16: [Int16] = []
-    var i32: [Int32] = []
-    var f64: [Double] = []
-}
-
 public enum AudioPipeline {
+    internal struct PCMWriteScratch {
+        var scaled: [Float] = []
+        var u8: [UInt8] = []
+        var i16: [Int16] = []
+        var i32: [Int32] = []
+        var f64: [Double] = []
+    }
+
     public static func decodeToRawPCM(job: TranscodeJob) async throws {
         let rawFormatName = job.outputFormat ?? "s16le"
         guard let targetFormat = AudioSampleFormat(ffmpegFormat: rawFormatName) else {
@@ -134,20 +66,17 @@ public enum AudioPipeline {
         var effectiveFormat = targetFormat
         var effectiveSampleRate = job.sampleRate
         var effectiveChannels = job.channels
-        var volumeGain: Float = 1.0
 
         for filter in filters {
             switch filter {
-            case .anull:
-                break
-            case let .volume(gain):
-                volumeGain *= gain
             case let .aresample(sr):
                 effectiveSampleRate = effectiveSampleRate ?? sr
             case let .aformat(fmt, sr, ch):
                 if let fmt { effectiveFormat = fmt }
                 if let sr { effectiveSampleRate = effectiveSampleRate ?? sr }
                 if let ch { effectiveChannels = effectiveChannels ?? ch }
+            default:
+                break
             }
         }
 
@@ -175,18 +104,91 @@ public enum AudioPipeline {
             }
         }
 
+        // Handle -f lavfi audio generator directly
+        if job.inputFormat == "lavfi" {
+            let src = try LavfiSourceKind.parse(job.inputPath)
+            guard !src.isVideo else {
+                throw FFmpegError.mediaFailure("lavfi source '\(job.inputPath)' is video, not audio.")
+            }
+            let (srcRate, srcChannels, dur): (Int, Int, Double) = switch src {
+            case let .sine(_, r, c, d), let .anullsrc(r, c, d), let .anoisesrc(_, r, c, d): (r, c, d)
+            default: (44_100, 1, 5.0)
+            }
+            let outRate = effectiveSampleRate ?? srcRate
+            let outCh = effectiveChannels ?? srcChannels
+            let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(outRate), channels: outCh)
+            let totalFrames = Int(((job.durationSeconds ?? dur) * Double(srcRate)).rounded())
+            var cursor = 0
+            var scratch = PCMWriteScratch()
+            while cursor < totalFrames {
+                let n = min(8192, totalFrames - cursor)
+                var samples = LavfiGenerator.generateAudioFloatSamples(source: src, startSampleFrame: cursor, frameCount: n)
+                if !dsp.isIdentity { dsp.process(&samples) }
+                try samples.withUnsafeBufferPointer { buf in
+                    guard let ptr = buf.baseAddress else { return }
+                    try writeConvertedFloatSamples(
+                        floatPtr: ptr,
+                        sampleCount: samples.count,
+                        volumeGain: 1.0,
+                        targetFormat: effectiveFormat,
+                        scratch: &scratch,
+                        outputFD: outputFD
+                    )
+                }
+                cursor += n
+            }
+            dsp.flushSilenceDetectIfNeeded()
+            return
+        }
+
+        // Check if input is pipe:0 or -
+        if job.inputPath == "-" || job.inputPath == "pipe:0" {
+            let spooled = try PipeInputSpooler.spoolStandardInput(formatHint: job.inputFormat)
+            defer { spooled.cleanup() }
+            var spooledJob = job
+            spooledJob.inputPath = spooled.url.path(percentEncoded: false)
+            try await decodeFileToRawPCM(
+                job: spooledJob,
+                filters: filters,
+                targetFormat: effectiveFormat,
+                sampleRate: effectiveSampleRate,
+                channels: effectiveChannels,
+                outputFD: outputFD
+            )
+            return
+        }
+
+        try await decodeFileToRawPCM(
+            job: job,
+            filters: filters,
+            targetFormat: effectiveFormat,
+            sampleRate: effectiveSampleRate,
+            channels: effectiveChannels,
+            outputFD: outputFD
+        )
+    }
+
+    private static func decodeFileToRawPCM(
+        job: TranscodeJob,
+        filters: [AudioFilter],
+        targetFormat: AudioSampleFormat,
+        sampleRate: Int?,
+        channels: Int?,
+        outputFD: FileDescriptor
+    ) async throws {
+        let probeDSP = AudioDSPProcessor(filters: filters, sampleRate: Double(sampleRate ?? 48_000), channels: channels ?? 2)
         let isLocalFile = !job.inputPath.hasPrefix("http://") && !job.inputPath.hasPrefix("https://")
         let ext = URL(filePath: job.inputPath).pathExtension.lowercased()
         let canUseFastAVAudioFile = isLocalFile
             && ["wav", "aif", "aiff", "caf"].contains(ext)
-            && effectiveFormat == .s16le
-            && effectiveSampleRate == nil
-            && effectiveChannels == nil
+            && targetFormat == .s16le
+            && sampleRate == nil
+            && channels == nil
             && job.startTimeSeconds == nil
             && job.durationSeconds == nil
             && job.toTimeSeconds == nil
             && job.maxAudioFrames == nil
-            && abs(volumeGain - 1.0) < 1e-6
+            && probeDSP.isIdentity
             && (job.maps.isEmpty || job.maps == ["0:a:0"] || job.maps == ["0"])
 
         if canUseFastAVAudioFile,
@@ -197,30 +199,76 @@ public enum AudioPipeline {
         do {
             try await decodeWithAVAssetReader(
                 job: job,
-                targetFormat: effectiveFormat,
-                sampleRate: effectiveSampleRate,
-                channels: effectiveChannels,
-                volumeGain: volumeGain,
+                filters: filters,
+                targetFormat: targetFormat,
+                sampleRate: sampleRate,
+                channels: channels,
                 outputFD: outputFD
             )
         } catch let readerError {
-            // Fall back to in-process AudioToolbox ExtAudioFile for audio files when AVAssetReader fails
             guard isLocalFile,
                   (job.maps.isEmpty || job.maps == ["0:a:0"] || job.maps == ["0"]) else {
                 throw readerError
             }
             let handled = try decodeWithExtAudioFile(
                 job: job,
-                targetFormat: effectiveFormat,
-                sampleRate: effectiveSampleRate,
-                channels: effectiveChannels,
-                volumeGain: volumeGain,
+                filters: filters,
+                targetFormat: targetFormat,
+                sampleRate: sampleRate,
+                channels: channels,
                 outputFD: outputFD
             )
             if !handled {
                 throw readerError
             }
         }
+    }
+
+    internal static func decodeInputToFloatSamples(
+        input: InputSpec,
+        sampleRate: Int,
+        channels: Int
+    ) async throws -> [Float] {
+        if input.format == "lavfi" {
+            let src = try LavfiSourceKind.parse(input.path)
+            let (srcRate, _, dur): (Int, Int, Double) = switch src {
+            case let .sine(_, r, c, d), let .anullsrc(r, c, d), let .anoisesrc(_, r, c, d): (r, c, d)
+            default: throw FFmpegError.mediaFailure("lavfi source '\(input.path)' is not audio.")
+            }
+            let frames = Int(((input.durationSeconds ?? dur) * Double(srcRate)).rounded())
+            return LavfiGenerator.generateAudioFloatSamples(source: src, startSampleFrame: 0, frameCount: frames)
+        }
+
+        let asset = AVURLAsset(url: RemuxPipeline.makeAssetURL(from: input.path))
+        let tracks = try await asset.load(.tracks)
+        guard let track = tracks.first(where: { $0.mediaType == .audio }) else {
+            throw FFmpegError.noMatchingStream("0:a:0")
+        }
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: Double(sampleRate),
+            AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ])
+        let provider = reader.outputProvider(for: output)
+        try reader.start()
+
+        var samples: [Float] = []
+        while let sample = try await provider.next() {
+            try sample.withUnsafeSampleBuffer { cmBuf in
+                try withAudioBufferList(of: cmBuf) { abl in
+                    guard let first = abl.first, let mData = first.mData else { return }
+                    let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+                    let ptr = mData.assumingMemoryBound(to: Float.self)
+                    samples.append(contentsOf: UnsafeBufferPointer(start: ptr, count: count))
+                }
+            }
+        }
+        return samples
     }
 
     private static func decodeWithAVAudioFileFastPath(
@@ -262,10 +310,10 @@ public enum AudioPipeline {
 
     private static func decodeWithAVAssetReader(
         job: TranscodeJob,
+        filters: [AudioFilter],
         targetFormat: AudioSampleFormat,
         sampleRate: Int?,
         channels: Int?,
-        volumeGain: Float,
         outputFD: FileDescriptor
     ) async throws {
         let asset = AVURLAsset(
@@ -278,6 +326,12 @@ public enum AudioPipeline {
             throw FFmpegError.noMatchingStream(job.maps.first ?? "0:a:0")
         }
 
+        let descriptions = try await track.load(.formatDescriptions)
+        let asbd = descriptions.first.flatMap(CMAudioFormatDescriptionGetStreamBasicDescription)?.pointee
+        let actualRate = Double(sampleRate ?? Int(asbd?.mSampleRate ?? 48_000))
+        let actualChannels = channels ?? Int(asbd?.mChannelsPerFrame ?? 2)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: actualRate, channels: actualChannels)
+
         let reader = try AVAssetReader(asset: asset)
         if let range = try await RemuxPipeline.resolveTimeRange(
             asset: asset,
@@ -288,7 +342,7 @@ public enum AudioPipeline {
             reader.timeRange = range
         }
 
-        let decodeAsFloat = abs(volumeGain - 1.0) > 1e-6 || targetFormat == .u8
+        let decodeAsFloat = !dsp.isIdentity || targetFormat == .u8
         var outputSettings: [String: any Sendable] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: decodeAsFloat ? 32 : targetFormat.bitDepth,
@@ -326,19 +380,38 @@ public enum AudioPipeline {
                     } else {
                         let sampleCount = byteCount / MemoryLayout<Float>.size
                         let floatPtr = mData.assumingMemoryBound(to: Float.self)
-                        try writeConvertedFloatSamples(
-                            floatPtr: floatPtr,
-                            sampleCount: sampleCount,
-                            volumeGain: volumeGain,
-                            targetFormat: targetFormat,
-                            scratch: &scratch,
-                            outputFD: outputFD
-                        )
+                        if dsp.isIdentity {
+                            try writeConvertedFloatSamples(
+                                floatPtr: floatPtr,
+                                sampleCount: sampleCount,
+                                volumeGain: 1.0,
+                                targetFormat: targetFormat,
+                                scratch: &scratch,
+                                outputFD: outputFD
+                            )
+                        } else {
+                            var samples = Array(UnsafeBufferPointer(start: floatPtr, count: sampleCount))
+                            dsp.process(&samples)
+                            if !samples.isEmpty {
+                                try samples.withUnsafeBufferPointer { buf in
+                                    guard let base = buf.baseAddress else { return }
+                                    try writeConvertedFloatSamples(
+                                        floatPtr: base,
+                                        sampleCount: buf.count,
+                                        volumeGain: 1.0,
+                                        targetFormat: targetFormat,
+                                        scratch: &scratch,
+                                        outputFD: outputFD
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
             framesEmitted += 1
         }
+        dsp.flushSilenceDetectIfNeeded()
 
         if reader.status == .failed {
             throw reader.error ?? FFmpegError.mediaFailure("AVAssetReader failed during audio decoding.")
@@ -347,10 +420,10 @@ public enum AudioPipeline {
 
     private static func decodeWithExtAudioFile(
         job: TranscodeJob,
+        filters: [AudioFilter],
         targetFormat: AudioSampleFormat,
         sampleRate: Int?,
         channels: Int?,
-        volumeGain: Float,
         outputFD: FileDescriptor
     ) throws -> Bool {
         var extFile: ExtAudioFileRef?
@@ -403,6 +476,7 @@ public enum AudioPipeline {
             nil
         }
 
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: outRate, channels: Int(outChannels))
         let chunkFrames: UInt32 = 16_384
         let bufferByteCount = Int(chunkFrames * clientASBD.mBytesPerFrame)
         let rawBuffer = UnsafeMutableRawPointer.allocate(byteCount: bufferByteCount, alignment: 16)
@@ -438,17 +512,36 @@ public enum AudioPipeline {
 
             let sampleCount = Int(frameCount * outChannels)
             let floatPtr = rawBuffer.assumingMemoryBound(to: Float.self)
-            try writeConvertedFloatSamples(
-                floatPtr: floatPtr,
-                sampleCount: sampleCount,
-                volumeGain: volumeGain,
-                targetFormat: targetFormat,
-                scratch: &scratch,
-                outputFD: outputFD
-            )
+            if dsp.isIdentity {
+                try writeConvertedFloatSamples(
+                    floatPtr: floatPtr,
+                    sampleCount: sampleCount,
+                    volumeGain: 1.0,
+                    targetFormat: targetFormat,
+                    scratch: &scratch,
+                    outputFD: outputFD
+                )
+            } else {
+                var samples = Array(UnsafeBufferPointer(start: floatPtr, count: sampleCount))
+                dsp.process(&samples)
+                if !samples.isEmpty {
+                    try samples.withUnsafeBufferPointer { buf in
+                        guard let base = buf.baseAddress else { return }
+                        try writeConvertedFloatSamples(
+                            floatPtr: base,
+                            sampleCount: buf.count,
+                            volumeGain: 1.0,
+                            targetFormat: targetFormat,
+                            scratch: &scratch,
+                            outputFD: outputFD
+                        )
+                    }
+                }
+            }
             totalFramesRead += Int64(frameCount)
             packetsRead += 1
         }
+        dsp.flushSilenceDetectIfNeeded()
 
         return true
     }
@@ -494,7 +587,7 @@ public enum AudioPipeline {
         try body(UnsafeMutableAudioBufferListPointer(ablPtr))
     }
 
-    private static func writeConvertedFloatSamples(
+    internal static func writeConvertedFloatSamples(
         floatPtr: UnsafePointer<Float>,
         sampleCount: Int,
         volumeGain: Float,

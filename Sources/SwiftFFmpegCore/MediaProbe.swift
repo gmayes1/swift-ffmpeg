@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import ImageIO
 
 public struct MediaProbe: Encodable, Sendable {
     public struct Format: Encodable, Sendable {
@@ -38,30 +39,47 @@ public struct MediaProbe: Encodable, Sendable {
         public let tags: [String: String]?
     }
 
+    public struct Chapter: Encodable, Sendable {
+        public let id: Int
+        public let start_time: String?
+        public let end_time: String?
+        public let tags: [String: String]?
+    }
+
     public let streams: [Stream]?
     public let format: Format?
+    public let chapters: [Chapter]?
 
     public static func inspect(options: ProbeOptions) async throws -> MediaProbe {
-        let full = try await inspect(path: options.path)
+        let full: MediaProbe
+        if options.path == "-" || options.path == "pipe:0" {
+            let spooled = try PipeInputSpooler.spoolStandardInput(formatHint: nil)
+            defer { spooled.cleanup() }
+            full = try await inspect(path: spooled.url.path(percentEncoded: false), displayPath: options.path)
+        } else {
+            full = try await inspect(path: options.path, displayPath: options.path)
+        }
+
         let filteredStreams: [Stream]?
         if options.showStreams {
             let all = full.streams ?? []
-            if let spec = options.selectStreams {
-                filteredStreams = select(streams: all, specifier: spec)
-            } else {
-                filteredStreams = all
-            }
+            filteredStreams = options.selectStreams.map { select(streams: all, specifier: $0) } ?? all
         } else {
             filteredStreams = nil
         }
 
         return MediaProbe(
             streams: filteredStreams,
-            format: options.showFormat ? full.format : nil
+            format: options.showFormat ? full.format : nil,
+            chapters: options.showChapters ? (full.chapters ?? []) : nil
         )
     }
 
     public static func inspect(path: String) async throws -> MediaProbe {
+        try await inspect(path: path, displayPath: path)
+    }
+
+    private static func inspect(path: String, displayPath: String) async throws -> MediaProbe {
         let url: URL
         var fileSize: Int?
         if path.hasPrefix("http://") || path.hasPrefix("https://"), let remote = URL(string: path) {
@@ -70,9 +88,26 @@ public struct MediaProbe: Encodable, Sendable {
             url = URL(filePath: path)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true else {
-                throw FFmpegError.inputNotFound(path)
+                throw FFmpegError.inputNotFound(displayPath)
             }
             fileSize = values.fileSize
+        }
+
+        // Check pure-Swift / ImageIO containers first if AVURLAsset cannot open them directly
+        let ext = url.pathExtension.lowercased()
+        if ["gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic"].contains(ext),
+           let imageProbe = inspectImage(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
+            return imageProbe
+        }
+        if ["srt", "vtt", "ass", "ssa"].contains(ext),
+           let subProbe = try? inspectSubtitleFile(url: url, displayPath: displayPath, fileSize: fileSize, ext: ext) {
+            return subProbe
+        }
+        if ["mkv", "webm"].contains(ext) {
+            return try MatroskaContainer.probe(url: url, displayPath: displayPath)
+        }
+        if ["ts", "m2ts"].contains(ext) {
+            return try MpegTSContainer.probe(url: url, displayPath: displayPath)
         }
 
         let asset = AVURLAsset(
@@ -153,13 +188,14 @@ public struct MediaProbe: Encodable, Sendable {
             nil
         }
 
-        let formatInfo = containerFormatInfo(for: url.pathExtension)
+        let formatInfo = containerFormatInfo(for: ext)
         let formatTags = await extractTags(from: commonMetadata)
+        let chapters = await extractChapters(from: asset)
 
         return MediaProbe(
             streams: streams,
             format: Format(
-                filename: path,
+                filename: displayPath,
                 nb_streams: streams.count,
                 format_name: formatInfo.name,
                 format_long_name: formatInfo.longName,
@@ -168,66 +204,224 @@ public struct MediaProbe: Encodable, Sendable {
                 size: fileSize.map(String.init),
                 bit_rate: bitRateString,
                 tags: formatTags.isEmpty ? nil : formatTags
-            )
+            ),
+            chapters: chapters.isEmpty ? nil : chapters
         )
     }
 
-    public func render(format: ProbeOutputFormat) throws -> String {
-        switch format {
+    public func render(options: ProbeOptions) throws -> String {
+        switch options.outputFormat {
         case .json:
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let data = try encoder.encode(self)
-            return String(decoding: data, as: UTF8.self) + "\n"
-        case .compact, .default:
-            var lines: [String] = []
-            if let streams {
-                for stream in streams {
-                    let sep = format == .compact ? "|" : "\n"
-                    var fields = [
-                        "index=\(stream.index)",
-                        "id=\(stream.id)",
-                        "codec_name=\(stream.codec_name ?? "unknown")",
-                        "codec_type=\(stream.codec_type)",
-                    ]
-                    if let w = stream.width, let h = stream.height {
-                        fields.append("width=\(w)")
-                        fields.append("height=\(h)")
-                    }
-                    if let sr = stream.sample_rate { fields.append("sample_rate=\(sr)") }
-                    if let ch = stream.channels { fields.append("channels=\(ch)") }
-                    if let dur = stream.duration { fields.append("duration=\(dur)") }
-                    if format == .compact {
-                        lines.append("stream|" + fields.joined(separator: sep))
-                    } else {
-                        lines.append("[STREAM]")
-                        lines.append(fields.joined(separator: sep))
-                        lines.append("[/STREAM]")
-                    }
-                }
-            }
-            if let fmt = self.format {
-                let fields = [
-                    "filename=\(fmt.filename)",
-                    "nb_streams=\(fmt.nb_streams)",
-                    "format_name=\(fmt.format_name)",
-                    "duration=\(fmt.duration ?? "N/A")",
-                    "size=\(fmt.size ?? "N/A")",
-                    "bit_rate=\(fmt.bit_rate ?? "N/A")",
-                ]
-                if format == .compact {
-                    lines.append("format|" + fields.joined(separator: "|"))
-                } else {
-                    lines.append("[FORMAT]")
-                    lines.append(fields.joined(separator: "\n"))
-                    lines.append("[/FORMAT]")
-                }
-            }
-            return lines.joined(separator: "\n") + "\n"
+            return try renderJSON(showEntries: options.showEntries)
+        case .compact, .default, .csv:
+            return renderText(options: options)
         }
     }
 
+    public func render(format: ProbeOutputFormat) throws -> String {
+        try render(options: ProbeOptions(path: self.format?.filename ?? "", outputFormat: format))
+    }
+
+    private func renderJSON(showEntries: [String: Set<String>]) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let rawData = try encoder.encode(self)
+        guard !showEntries.isEmpty,
+              var root = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            return String(decoding: rawData, as: UTF8.self) + "\n"
+        }
+
+        if let formatKeys = showEntries["format"], !formatKeys.isEmpty,
+           let fmt = root["format"] as? [String: Any] {
+            root["format"] = fmt.filter { formatKeys.contains($0.key) }
+        }
+        if let streamKeys = showEntries["stream"], !streamKeys.isEmpty,
+           let arr = root["streams"] as? [[String: Any]] {
+            root["streams"] = arr.map { dict in dict.filter { streamKeys.contains($0.key) } }
+        }
+        let filteredData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: filteredData, as: UTF8.self) + "\n"
+    }
+
+    private func renderText(options: ProbeOptions) -> String {
+        var lines: [String] = []
+        let format = options.outputFormat
+        let streamAllow = options.showEntries["stream"]
+        let formatAllow = options.showEntries["format"]
+
+        func appendFields(_ pairs: [(String, String)], section: String, allow: Set<String>?) {
+            let filtered = pairs.filter { key, _ in
+                guard let allow, !allow.isEmpty else { return true }
+                return allow.contains(key)
+            }
+            if format == .compact || format == .csv {
+                let sep = format == .csv ? "," : "|"
+                let body = filtered.map { options.noKey ? $0.1 : "\($0.0)=\($0.1)" }.joined(separator: sep)
+                let prefix = options.noPrintWrappers ? "" : "\(section)\(sep)"
+                lines.append(prefix + body)
+            } else {
+                if !options.noPrintWrappers { lines.append("[\(section.uppercased())]") }
+                for (k, v) in filtered {
+                    lines.append(options.noKey ? v : "\(k)=\(v)")
+                }
+                if !options.noPrintWrappers { lines.append("[/\(section.uppercased())]") }
+            }
+        }
+
+        if let streams {
+            for stream in streams {
+                var pairs: [(String, String)] = [
+                    ("index", "\(stream.index)"),
+                    ("id", stream.id),
+                    ("codec_name", stream.codec_name ?? "unknown"),
+                    ("codec_type", stream.codec_type),
+                ]
+                if let w = stream.width { pairs.append(("width", "\(w)")) }
+                if let h = stream.height { pairs.append(("height", "\(h)")) }
+                if let fps = stream.r_frame_rate { pairs.append(("r_frame_rate", fps)) }
+                if let sr = stream.sample_rate { pairs.append(("sample_rate", sr)) }
+                if let ch = stream.channels { pairs.append(("channels", "\(ch)")) }
+                if let dur = stream.duration { pairs.append(("duration", dur)) }
+                appendFields(pairs, section: "stream", allow: streamAllow)
+            }
+        }
+
+        if let fmt = self.format {
+            let pairs: [(String, String)] = [
+                ("filename", fmt.filename),
+                ("nb_streams", "\(fmt.nb_streams)"),
+                ("format_name", fmt.format_name),
+                ("duration", fmt.duration ?? "N/A"),
+                ("size", fmt.size ?? "N/A"),
+                ("bit_rate", fmt.bit_rate ?? "N/A"),
+            ]
+            appendFields(pairs, section: "format", allow: formatAllow)
+        }
+
+        return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: - Non-AVFoundation Probing
+
+    private static func inspectImage(url: URL, displayPath: String, fileSize: Int?, ext: String) -> MediaProbe? {
+        if ["ppm", "pgm", "pam"].contains(ext),
+           let netpbm = try? NetpbmImage.inspectHeader(url: url) {
+            let stream = Stream(
+                index: 0, id: "0x0",
+                codec_name: ext, codec_long_name: "Netpbm \(ext.uppercased())",
+                codec_type: "video", codec_tag_string: ext, media_subtype: ext,
+                width: Int32(netpbm.width), height: Int32(netpbm.height),
+                pix_fmt: netpbm.pixelFormat.rawValue,
+                r_frame_rate: "25/1", avg_frame_rate: "25/1",
+                start_time: "0.000000", duration: "0.040000",
+                bit_rate: nil, sample_fmt: nil, sample_rate: nil,
+                channels: nil, bits_per_sample: nil, tags: nil
+            )
+            return MediaProbe(
+                streams: [stream],
+                format: Format(
+                    filename: displayPath, nb_streams: 1,
+                    format_name: "\(ext)_pipe", format_long_name: "piped \(ext) sequence",
+                    start_time: "0.000000", duration: "0.040000",
+                    size: fileSize.map(String.init), bit_rate: nil, tags: nil
+                ),
+                chapters: nil
+            )
+        }
+
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let frameCount = CGImageSourceGetCount(source)
+        guard frameCount > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            return nil
+        }
+
+        var totalDuration = 0.0
+        if ext == "gif" && frameCount > 1 {
+            for i in 0..<frameCount {
+                let p = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
+                let gifDict = p?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+                let delay = (gifDict?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+                    ?? (gifDict?[kCGImagePropertyGIFDelayTime] as? Double)
+                    ?? 0.1
+                totalDuration += max(0.02, delay)
+            }
+        }
+        let durStr = totalDuration > 0 ? decimal(totalDuration, places: 6) : "0.040000"
+        let fps = (totalDuration > 0 && frameCount > 1) ? formatFrameRate(Double(frameCount) / totalDuration) : "25/1"
+
+        let stream = Stream(
+            index: 0, id: "0x0",
+            codec_name: ext == "jpg" ? "mjpeg" : ext,
+            codec_long_name: "ImageIO \(ext.uppercased())",
+            codec_type: "video", codec_tag_string: ext, media_subtype: ext,
+            width: Int32(w), height: Int32(h), pix_fmt: "rgba",
+            r_frame_rate: fps, avg_frame_rate: fps,
+            start_time: "0.000000", duration: durStr,
+            bit_rate: nil, sample_fmt: nil, sample_rate: nil,
+            channels: nil, bits_per_sample: nil, tags: nil
+        )
+        return MediaProbe(
+            streams: [stream],
+            format: Format(
+                filename: displayPath, nb_streams: 1,
+                format_name: ext, format_long_name: "ImageIO \(ext.uppercased())",
+                start_time: "0.000000", duration: durStr,
+                size: fileSize.map(String.init), bit_rate: nil, tags: nil
+            ),
+            chapters: nil
+        )
+    }
+
+    private static func inspectSubtitleFile(url: URL, displayPath: String, fileSize: Int?, ext: String) throws -> MediaProbe {
+        let cues = try SubtitleDocument.parse(url: url)
+        let lastEnd = cues.map(\.endSeconds).max() ?? 0.0
+        let durStr = decimal(lastEnd, places: 6)
+        let codecName = ext == "vtt" ? "webvtt" : (ext == "ssa" ? "ass" : ext)
+        let stream = Stream(
+            index: 0, id: "0x0",
+            codec_name: codecName, codec_long_name: "Subtitle (\(codecName.uppercased()))",
+            codec_type: "subtitle", codec_tag_string: codecName, media_subtype: codecName,
+            width: nil, height: nil, pix_fmt: nil, r_frame_rate: nil, avg_frame_rate: nil,
+            start_time: "0.000000", duration: durStr, bit_rate: nil,
+            sample_fmt: nil, sample_rate: nil, channels: nil, bits_per_sample: nil, tags: nil
+        )
+        return MediaProbe(
+            streams: [stream],
+            format: Format(
+                filename: displayPath, nb_streams: 1,
+                format_name: codecName, format_long_name: "\(codecName.uppercased()) subtitle",
+                start_time: "0.000000", duration: durStr,
+                size: fileSize.map(String.init), bit_rate: nil, tags: nil
+            ),
+            chapters: nil
+        )
+    }
+
     // MARK: - Helpers
+
+    private static func extractChapters(from asset: AVURLAsset) async -> [Chapter] {
+        guard let locales = try? await asset.load(.availableChapterLocales),
+              let firstLocale = locales.first,
+              let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: firstLocale) else {
+            return []
+        }
+        var result: [Chapter] = []
+        for (idx, group) in groups.enumerated() {
+            let start = group.timeRange.start
+            let end = group.timeRange.start + group.timeRange.duration
+            let tags = await extractTags(from: group.items)
+            result.append(Chapter(
+                id: idx,
+                start_time: seconds(start),
+                end_time: seconds(end),
+                tags: tags.isEmpty ? nil : tags
+            ))
+        }
+        return result
+    }
 
     private static func select(streams: [Stream], specifier: String) -> [Stream] {
         let parts = specifier.split(separator: ":", maxSplits: 1)
@@ -309,6 +503,7 @@ public struct MediaProbe: Encodable, Sendable {
         case "opus": return ("opus", "Opus")
         case "ac-3": return ("ac3", "ATSC A/52A (AC-3)")
         case "ec-3": return ("eac3", "ATSC A/52B (E-AC-3)")
+        case "tx3g", "text": return ("mov_text", "3GPP Timed Text")
         case "lpcm", "sowt", "twos", "fl32", "fl64", "in24", "in32", "raw":
             if let asbd {
                 return pcmCodecName(asbd: asbd, tag: tag)

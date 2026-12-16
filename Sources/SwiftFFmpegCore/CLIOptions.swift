@@ -112,39 +112,122 @@ public enum ProbeOutputFormat: String, Sendable {
     case json
     case compact
     case `default`
+    case csv
 }
 
 public struct ProbeOptions: Sendable {
     public var path: String
     public var outputFormat: ProbeOutputFormat = .json
+    public var noPrintWrappers: Bool = false
+    public var noKey: Bool = false
     public var showFormat: Bool = true
     public var showStreams: Bool = true
+    public var showChapters: Bool = false
     public var selectStreams: String?
+    public var showEntries: [String: Set<String>] = [:]
     public var logLevel: LogLevel = .info
 
     public init(
         path: String,
         outputFormat: ProbeOutputFormat = .json,
+        noPrintWrappers: Bool = false,
+        noKey: Bool = false,
         showFormat: Bool = true,
         showStreams: Bool = true,
+        showChapters: Bool = false,
         selectStreams: String? = nil,
+        showEntries: [String: Set<String>] = [:],
         logLevel: LogLevel = .info
     ) {
         self.path = path
         self.outputFormat = outputFormat
+        self.noPrintWrappers = noPrintWrappers
+        self.noKey = noKey
         self.showFormat = showFormat
         self.showStreams = showStreams
+        self.showChapters = showChapters
         self.selectStreams = selectStreams
+        self.showEntries = showEntries
         self.logLevel = logLevel
     }
 }
 
+public struct InputSpec: Sendable {
+    public var path: String
+    public var format: String?
+    public var pixelFormat: RawPixelFormat?
+    public var dimensions: VideoDimensions?
+    public var frameRate: Double?
+    public var startTimeSeconds: Double?
+    public var durationSeconds: Double?
+    public var streamLoop: Int?
+
+    public init(
+        path: String,
+        format: String? = nil,
+        pixelFormat: RawPixelFormat? = nil,
+        dimensions: VideoDimensions? = nil,
+        frameRate: Double? = nil,
+        startTimeSeconds: Double? = nil,
+        durationSeconds: Double? = nil,
+        streamLoop: Int? = nil
+    ) {
+        self.path = path
+        self.format = format
+        self.pixelFormat = pixelFormat
+        self.dimensions = dimensions
+        self.frameRate = frameRate
+        self.startTimeSeconds = startTimeSeconds
+        self.durationSeconds = durationSeconds
+        self.streamLoop = streamLoop
+    }
+}
+
 public struct TranscodeJob: Sendable {
-    public var inputPath: String
-    public var inputFormat: String?
-    public var inputPixelFormat: RawPixelFormat?
-    public var inputDimensions: VideoDimensions?
-    public var inputFrameRate: Double?
+    public var inputs: [InputSpec]
+
+    public var inputPath: String {
+        get { inputs.first?.path ?? "" }
+        set {
+            if inputs.isEmpty {
+                inputs = [InputSpec(path: newValue)]
+            } else {
+                inputs[0].path = newValue
+            }
+        }
+    }
+
+    public var inputFormat: String? {
+        get { inputs.first?.format }
+        set {
+            if inputs.isEmpty { inputs = [InputSpec(path: "")] }
+            inputs[0].format = newValue
+        }
+    }
+
+    public var inputPixelFormat: RawPixelFormat? {
+        get { inputs.first?.pixelFormat }
+        set {
+            if inputs.isEmpty { inputs = [InputSpec(path: "")] }
+            inputs[0].pixelFormat = newValue
+        }
+    }
+
+    public var inputDimensions: VideoDimensions? {
+        get { inputs.first?.dimensions }
+        set {
+            if inputs.isEmpty { inputs = [InputSpec(path: "")] }
+            inputs[0].dimensions = newValue
+        }
+    }
+
+    public var inputFrameRate: Double? {
+        get { inputs.first?.frameRate }
+        set {
+            if inputs.isEmpty { inputs = [InputSpec(path: "")] }
+            inputs[0].frameRate = newValue
+        }
+    }
 
     public var outputPath: String
     public var outputFormat: String?
@@ -155,18 +238,21 @@ public struct TranscodeJob: Sendable {
     public var maps: [String] = []
     public var videoCodec: String?
     public var audioCodec: String?
+    public var subtitleCodec: String?
     public var videoBitrate: Int?
     public var audioBitrate: Int?
     public var sampleRate: Int?
     public var channels: Int?
     public var videoFilterGraph: String?
     public var audioFilterGraph: String?
+    public var filterComplex: String?
 
     public var startTimeSeconds: Double?
     public var durationSeconds: Double?
     public var toTimeSeconds: Double?
     public var maxVideoFrames: Int?
     public var maxAudioFrames: Int?
+    public var hlsSegmentSeconds: Double = 2.0
 
     public var disableVideo: Bool = false
     public var disableAudio: Bool = false
@@ -178,7 +264,12 @@ public struct TranscodeJob: Sendable {
     public var metadata: [String: String] = [:]
 
     public init(inputPath: String, outputPath: String) {
-        self.inputPath = inputPath
+        self.inputs = [InputSpec(path: inputPath)]
+        self.outputPath = outputPath
+    }
+
+    public init(inputs: [InputSpec], outputPath: String) {
+        self.inputs = inputs
         self.outputPath = outputPath
     }
 }
@@ -191,8 +282,11 @@ public enum CLICommand: Sendable {
     case filters
     case pixelFormats
     case sampleFormats
+    case protocols
+    case listCaptureDevices
     case rgbaToBgra
     case probe(ProbeOptions)
+    case play(path: String)
     case remux(input: String, output: String, overwrite: Bool?)
     case transcode(TranscodeJob)
 }
@@ -205,6 +299,9 @@ public enum CLIParser {
         if executableName == "ffprobe" {
             return try parseProbe(args: args, toolName: "ffprobe")
         }
+        if executableName == "ffplay" {
+            return try parsePlay(args: args, toolName: "ffplay")
+        }
 
         if let first = args.first {
             switch first {
@@ -214,6 +311,9 @@ public enum CLIParser {
             case "probe":
                 args.removeFirst()
                 return try parseProbe(args: args, toolName: "swift-ffmpeg")
+            case "ffplay", "play":
+                args.removeFirst()
+                return try parsePlay(args: args, toolName: first)
             case "rgba-to-bgra" where args.count == 1:
                 return .rgbaToBgra
             case "remux" where args.count == 3:
@@ -227,7 +327,6 @@ public enum CLIParser {
             return .help(toolName: executableName)
         }
 
-        // Handle standalone introspection flags anywhere in simple invocations
         if args.count == 1 {
             switch args[0] {
             case "-version", "--version": return .version(toolName: executableName)
@@ -241,6 +340,7 @@ public enum CLIParser {
             case "-filters": return .filters
             case "-pix_fmts": return .pixelFormats
             case "-sample_fmts": return .sampleFormats
+            case "-protocols": return .protocols
             default: break
             }
         }
@@ -248,7 +348,35 @@ public enum CLIParser {
         return try parseFFmpeg(args: args, toolName: executableName)
     }
 
-    private static func parseProbe(args: [String], toolName: String) throws(FFmpegError) -> CLICommand {
+    private static func parsePlay(args: [String], toolName: String) throws -> CLICommand {
+        if args.count == 1 && (args[0] == "-version" || args[0] == "--version") {
+            return .version(toolName: toolName)
+        }
+        var path: String?
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-i":
+                idx += 1
+                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing input path after -i") }
+                path = args[idx]
+            case "-v", "-loglevel":
+                idx += 1
+            case "-autoexit", "-nodisp", "-hide_banner":
+                break
+            default:
+                if !arg.hasPrefix("-") {
+                    path = arg
+                }
+            }
+            idx += 1
+        }
+        guard let path else { throw FFmpegError.missingInput }
+        return .play(path: path)
+    }
+
+    private static func parseProbe(args: [String], toolName: String) throws -> CLICommand {
         if args.count == 1 && (args[0] == "-version" || args[0] == "--version") {
             return .version(toolName: toolName)
         }
@@ -258,9 +386,13 @@ public enum CLIParser {
 
         var path: String?
         var outputFormat: ProbeOutputFormat = .json
+        var noPrintWrappers = false
+        var noKey = false
         var explicitShowFormat = false
         var explicitShowStreams = false
+        var showChapters = false
         var selectStreams: String?
+        var showEntries: [String: Set<String>] = [:]
         var logLevel: LogLevel = .info
 
         var idx = 0
@@ -274,39 +406,55 @@ public enum CLIParser {
             case "-v", "-loglevel":
                 idx += 1
                 guard idx < args.count, let level = LogLevel(ffmpegValue: args[idx]) else {
-                    throw .invalidArguments("Expected valid loglevel after \(arg)")
+                    throw FFmpegError.invalidArguments("Expected valid loglevel after \(arg)")
                 }
                 logLevel = level
             case "-print_format", "-of":
                 idx += 1
                 guard idx < args.count else {
-                    throw .invalidArguments("Missing value for \(arg)")
+                    throw FFmpegError.invalidArguments("Missing value for \(arg)")
                 }
-                let raw = args[idx].lowercased()
-                guard let parsed = ProbeOutputFormat(rawValue: raw) else {
-                    throw .unsupportedFormat("probe print_format '\(args[idx])'")
+                let rawSpec = args[idx].lowercased()
+                let specParts = rawSpec.split(separator: "=", maxSplits: 1)
+                let fmtName = String(specParts[0])
+                guard let parsed = ProbeOutputFormat(rawValue: fmtName) else {
+                    throw FFmpegError.unsupportedFormat("probe print_format '\(args[idx])'")
                 }
                 outputFormat = parsed
+                if specParts.count == 2 {
+                    for opt in specParts[1].split(separator: ":") {
+                        let kv = opt.split(separator: "=", maxSplits: 1)
+                        guard kv.count == 2 else { continue }
+                        if kv[0] == "noprint_wrappers" || kv[0] == "nw" {
+                            noPrintWrappers = (kv[1] == "1" || kv[1] == "true")
+                        } else if kv[0] == "nokey" || kv[0] == "nk" {
+                            noKey = (kv[1] == "1" || kv[1] == "true")
+                        }
+                    }
+                }
             case "-show_format":
                 explicitShowFormat = true
             case "-show_streams":
                 explicitShowStreams = true
+            case "-show_chapters":
+                showChapters = true
             case "-select_streams":
                 idx += 1
-                guard idx < args.count else { throw .invalidArguments("Missing value for -select_streams") }
+                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing value for -select_streams") }
                 selectStreams = args[idx]
             case "-show_entries":
                 idx += 1
-                guard idx < args.count else { throw .invalidArguments("Missing value for -show_entries") }
+                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing value for -show_entries") }
+                showEntries = parseShowEntries(args[idx])
             case "-i":
                 idx += 1
-                guard idx < args.count else { throw .invalidArguments("Missing input path after -i") }
+                guard idx < args.count else { throw FFmpegError.invalidArguments("Missing input path after -i") }
                 path = args[idx]
             case "-hide_banner":
                 break
             default:
                 if arg.hasPrefix("-") {
-                    throw .invalidArguments("Unsupported ffprobe option: \(arg)")
+                    throw FFmpegError.invalidArguments("Unsupported ffprobe option: \(arg)")
                 }
                 path = arg
             }
@@ -314,27 +462,50 @@ public enum CLIParser {
         }
 
         guard let resolvedPath = path else {
-            throw .missingInput
+            throw FFmpegError.missingInput
         }
-        let showFormat = explicitShowFormat || !explicitShowStreams
-        let showStreams = explicitShowStreams || !explicitShowFormat
+        let hasEntries = !showEntries.isEmpty
+        let showFormat = explicitShowFormat || (hasEntries ? showEntries["format"] != nil : !explicitShowStreams)
+        let showStreams = explicitShowStreams || (hasEntries ? showEntries["stream"] != nil : !explicitShowFormat)
         return .probe(ProbeOptions(
             path: resolvedPath,
             outputFormat: outputFormat,
+            noPrintWrappers: noPrintWrappers,
+            noKey: noKey,
             showFormat: showFormat,
             showStreams: showStreams,
+            showChapters: showChapters,
             selectStreams: selectStreams,
+            showEntries: showEntries,
             logLevel: logLevel
         ))
     }
 
+    private static func parseShowEntries(_ raw: String) -> [String: Set<String>] {
+        var entries: [String: Set<String>] = [:]
+        for sectionSpec in raw.split(separator: ":") {
+            let parts = sectionSpec.split(separator: "=", maxSplits: 1)
+            let section = String(parts[0]).lowercased()
+            if parts.count == 2 {
+                let fields = Set(parts[1].split(separator: ",").map { String($0) })
+                entries[section, default: []].formUnion(fields)
+            } else {
+                entries[section, default: []] = []
+            }
+        }
+        return entries
+    }
+
     private static func parseFFmpeg(args: [String], toolName: String) throws -> CLICommand {
-        var seenInput = false
-        var inputPath: String?
-        var inputFormat: String?
-        var inputPixelFormat: RawPixelFormat?
-        var inputDimensions: VideoDimensions?
-        var inputFrameRate: Double?
+        var inputs: [InputSpec] = []
+        var pendingFormat: String?
+        var pendingPixelFormat: RawPixelFormat?
+        var pendingDimensions: VideoDimensions?
+        var pendingFrameRate: Double?
+        var pendingStartTime: Double?
+        var pendingDuration: Double?
+        var pendingStreamLoop: Int?
+        var listDevices = false
 
         var outputPath: String?
         var outputFormat: String?
@@ -345,17 +516,20 @@ public enum CLIParser {
         var maps: [String] = []
         var videoCodec: String?
         var audioCodec: String?
+        var subtitleCodec: String?
         var videoBitrate: Int?
         var audioBitrate: Int?
         var sampleRate: Int?
         var channels: Int?
         var videoFilterGraph: String?
         var audioFilterGraph: String?
+        var filterComplex: String?
         var startTime: Double?
         var duration: Double?
         var toTime: Double?
         var maxVideoFrames: Int?
         var maxAudioFrames: Int?
+        var hlsSegmentSeconds = 2.0
         var disableVideo = false
         var disableAudio = false
         var disableSubtitles = false
@@ -365,10 +539,10 @@ public enum CLIParser {
         var logLevel: LogLevel = .info
         var metadata: [String: String] = [:]
 
-        func nextValue(_ flag: String, index: inout Int) throws(FFmpegError) -> String {
+        func nextValue(_ flag: String, index: inout Int) throws -> String {
             index += 1
             guard index < args.count else {
-                throw .invalidArguments("Missing value for \(flag)")
+                throw FFmpegError.invalidArguments("Missing value for \(flag)")
             }
             return args[index]
         }
@@ -399,6 +573,11 @@ public enum CLIParser {
                 return .pixelFormats
             case "-sample_fmts":
                 return .sampleFormats
+            case "-protocols":
+                return .protocols
+            case "-list_devices":
+                let val = try nextValue(arg, index: &idx).lowercased()
+                listDevices = (val == "true" || val == "1")
             case "-hide_banner", "-nostdin", "-stats", "-nostats", "-shortest":
                 break
             case "-movflags":
@@ -406,7 +585,13 @@ public enum CLIParser {
                 if val.contains("faststart") {
                     optimizeForNetworkUse = true
                 }
-            case "-strict", "-preset", "-crf", "-tune", "-profile:v", "-level", "-pix_fmt_in":
+            case "-hls_time":
+                let val = try nextValue(arg, index: &idx)
+                guard let secs = Double(val), secs > 0 else {
+                    throw FFmpegError.invalidArguments("Invalid -hls_time: \(val)")
+                }
+                hlsSegmentSeconds = secs
+            case "-strict", "-preset", "-crf", "-tune", "-profile:v", "-level", "-pix_fmt_in", "-hls_list_size", "-hls_segment_type":
                 _ = try nextValue(arg, index: &idx)
             case "-y":
                 overwriteExisting = true
@@ -424,10 +609,16 @@ public enum CLIParser {
                     throw FFmpegError.invalidArguments("Unknown loglevel: \(val)")
                 }
                 logLevel = level
+            case "-stream_loop":
+                let val = try nextValue(arg, index: &idx)
+                guard let count = Int(val) else {
+                    throw FFmpegError.invalidArguments("Invalid -stream_loop: \(val)")
+                }
+                pendingStreamLoop = count
             case "-f":
                 let val = try nextValue(arg, index: &idx).lowercased()
-                if !seenInput {
-                    inputFormat = val
+                if args.dropFirst(idx).contains("-i") {
+                    pendingFormat = val
                 } else {
                     outputFormat = val
                 }
@@ -436,16 +627,16 @@ public enum CLIParser {
                 guard let pf = RawPixelFormat(ffmpegName: val) else {
                     throw FFmpegError.unsupportedPixelFormat(val)
                 }
-                if !seenInput {
-                    inputPixelFormat = pf
+                if args.dropFirst(idx).contains("-i") {
+                    pendingPixelFormat = pf
                 } else {
                     outputPixelFormat = pf
                 }
             case "-s":
                 let val = try nextValue(arg, index: &idx)
                 let dims = try VideoDimensions(parsing: val)
-                if !seenInput {
-                    inputDimensions = dims
+                if args.dropFirst(idx).contains("-i") {
+                    pendingDimensions = dims
                 } else {
                     outputDimensions = dims
                 }
@@ -454,8 +645,8 @@ public enum CLIParser {
                 guard let rate = parseFrameRate(val), rate > 0 else {
                     throw FFmpegError.invalidArguments("Invalid frame rate: \(val)")
                 }
-                if !seenInput {
-                    inputFrameRate = rate
+                if args.dropFirst(idx).contains("-i") {
+                    pendingFrameRate = rate
                 } else {
                     outputFrameRate = rate
                 }
@@ -464,13 +655,21 @@ public enum CLIParser {
                 guard let secs = parseTimestamp(val), secs >= 0 else {
                     throw FFmpegError.invalidArguments("Invalid start timestamp: \(val)")
                 }
-                startTime = secs
+                if args.dropFirst(idx).contains("-i") {
+                    pendingStartTime = secs
+                } else {
+                    startTime = secs
+                }
             case "-t":
                 let val = try nextValue(arg, index: &idx)
                 guard let secs = parseTimestamp(val), secs >= 0 else {
                     throw FFmpegError.invalidArguments("Invalid duration: \(val)")
                 }
-                duration = secs
+                if args.dropFirst(idx).contains("-i") {
+                    pendingDuration = secs
+                } else {
+                    duration = secs
+                }
             case "-to":
                 let val = try nextValue(arg, index: &idx)
                 guard let secs = parseTimestamp(val), secs >= 0 else {
@@ -479,8 +678,26 @@ public enum CLIParser {
                 toTime = secs
             case "-i":
                 let val = try nextValue(arg, index: &idx)
-                inputPath = val
-                seenInput = true
+                if listDevices && pendingFormat == "avfoundation" {
+                    return .listCaptureDevices
+                }
+                inputs.append(InputSpec(
+                    path: val,
+                    format: pendingFormat,
+                    pixelFormat: pendingPixelFormat,
+                    dimensions: pendingDimensions,
+                    frameRate: pendingFrameRate,
+                    startTimeSeconds: pendingStartTime,
+                    durationSeconds: pendingDuration,
+                    streamLoop: pendingStreamLoop
+                ))
+                pendingFormat = nil
+                pendingPixelFormat = nil
+                pendingDimensions = nil
+                pendingFrameRate = nil
+                pendingStartTime = nil
+                pendingDuration = nil
+                pendingStreamLoop = nil
             case "-map":
                 let val = try nextValue(arg, index: &idx)
                 maps.append(val)
@@ -488,10 +705,13 @@ public enum CLIParser {
                 let val = try nextValue(arg, index: &idx).lowercased()
                 videoCodec = val
                 audioCodec = val
+                subtitleCodec = val
             case "-c:v", "-vcodec", "-codec:v":
                 videoCodec = try nextValue(arg, index: &idx).lowercased()
             case "-c:a", "-acodec", "-codec:a":
                 audioCodec = try nextValue(arg, index: &idx).lowercased()
+            case "-c:s", "-scodec", "-codec:s":
+                subtitleCodec = try nextValue(arg, index: &idx).lowercased()
             case "-b:v", "-vb":
                 let val = try nextValue(arg, index: &idx)
                 guard let bps = parseBitrate(val), bps > 0 else {
@@ -520,6 +740,8 @@ public enum CLIParser {
                 videoFilterGraph = try nextValue(arg, index: &idx)
             case "-af", "-filter:a":
                 audioFilterGraph = try nextValue(arg, index: &idx)
+            case "-filter_complex", "-lavfi":
+                filterComplex = try nextValue(arg, index: &idx)
             case "-frames:v", "-vframes":
                 let val = try nextValue(arg, index: &idx)
                 guard let count = Int(val), count > 0 else {
@@ -556,18 +778,18 @@ public enum CLIParser {
             idx += 1
         }
 
-        guard let resolvedInput = inputPath else {
+        if listDevices && pendingFormat == "avfoundation" {
+            return .listCaptureDevices
+        }
+
+        guard !inputs.isEmpty else {
             throw FFmpegError.missingInput
         }
         guard let resolvedOutput = outputPath else {
             throw FFmpegError.missingOutput
         }
 
-        var job = TranscodeJob(inputPath: resolvedInput, outputPath: resolvedOutput)
-        job.inputFormat = inputFormat
-        job.inputPixelFormat = inputPixelFormat
-        job.inputDimensions = inputDimensions
-        job.inputFrameRate = inputFrameRate
+        var job = TranscodeJob(inputs: inputs, outputPath: resolvedOutput)
         job.outputFormat = outputFormat
         job.outputPixelFormat = outputPixelFormat
         job.outputDimensions = outputDimensions
@@ -575,17 +797,26 @@ public enum CLIParser {
         job.maps = maps
         job.videoCodec = videoCodec
         job.audioCodec = audioCodec
+        job.subtitleCodec = subtitleCodec
         job.videoBitrate = videoBitrate
         job.audioBitrate = audioBitrate
         job.sampleRate = sampleRate
         job.channels = channels
         job.videoFilterGraph = videoFilterGraph
         job.audioFilterGraph = audioFilterGraph
-        job.startTimeSeconds = startTime
-        job.durationSeconds = duration
+        job.filterComplex = filterComplex
+        // Preserve top-level startTime/duration if specified before a single input (FFmpeg behavior)
+        if inputs.count == 1 {
+            job.startTimeSeconds = startTime ?? inputs[0].startTimeSeconds
+            job.durationSeconds = duration ?? inputs[0].durationSeconds
+        } else {
+            job.startTimeSeconds = startTime
+            job.durationSeconds = duration
+        }
         job.toTimeSeconds = toTime
         job.maxVideoFrames = maxVideoFrames
         job.maxAudioFrames = maxAudioFrames
+        job.hlsSegmentSeconds = hlsSegmentSeconds
         job.disableVideo = disableVideo
         job.disableAudio = disableAudio
         job.disableSubtitles = disableSubtitles

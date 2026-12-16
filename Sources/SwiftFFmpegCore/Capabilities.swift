@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.2.0"
+    public static let version = "0.3.0"
     public static let swiftVersionDescription = "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
     public struct FormatInfo: Sendable {
@@ -30,66 +30,116 @@ public enum Capabilities {
 
     public static let formats: [FormatInfo] = [
         .init(name: "aiff", description: "Audio IFF", canDemux: true, canMux: true),
+        .init(name: "ass", description: "SSA (SubStation Alpha) subtitle", canDemux: true, canMux: true),
+        .init(name: "avfoundation", description: "AVFoundation input device", canDemux: true, canMux: false),
+        .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", canDemux: true, canMux: true),
         .init(name: "caf", description: "Apple Core Audio Format", canDemux: true, canMux: true),
         .init(name: "f32le", description: "PCM 32-bit floating-point little-endian", canDemux: false, canMux: true),
         .init(name: "f64le", description: "PCM 64-bit floating-point little-endian", canDemux: false, canMux: true),
         .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: false),
+        .init(name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true, canMux: true),
         .init(name: "heic", description: "High Efficiency Image File Format", canDemux: true, canMux: true),
+        .init(name: "hls", description: "Apple HTTP Live Streaming", canDemux: false, canMux: true),
         .init(name: "image2", description: "image2 sequence", canDemux: true, canMux: true),
+        .init(name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
         .init(name: "m4a", description: "QuickTime / MOV / M4A", canDemux: true, canMux: true),
         .init(name: "m4v", description: "raw MPEG-4 video / M4V", canDemux: true, canMux: true),
+        .init(name: "matroska", description: "Matroska / WebM (native EBML)", canDemux: true, canMux: true),
         .init(name: "mov", description: "QuickTime / MOV", canDemux: true, canMux: true),
         .init(name: "mp3", description: "MP3 (MPEG audio layer 3)", canDemux: true, canMux: false),
         .init(name: "mp4", description: "MP4 (MPEG-4 Part 14)", canDemux: true, canMux: true),
+        .init(name: "mpegts", description: "MPEG-TS (MPEG-2 Transport Stream)", canDemux: true, canMux: true),
         .init(name: "null", description: "raw null video/audio", canDemux: false, canMux: true),
+        .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
+        .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
+        .init(name: "ppm", description: "PPM (Portable PixelMap) image", canDemux: true, canMux: true),
         .init(name: "rawvideo", description: "raw video", canDemux: true, canMux: true),
         .init(name: "s16be", description: "PCM signed 16-bit big-endian", canDemux: false, canMux: true),
         .init(name: "s16le", description: "PCM signed 16-bit little-endian", canDemux: false, canMux: true),
         .init(name: "s24le", description: "PCM signed 24-bit little-endian", canDemux: false, canMux: true),
         .init(name: "s32le", description: "PCM signed 32-bit little-endian", canDemux: false, canMux: true),
+        .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
         .init(name: "u8", description: "PCM unsigned 8-bit", canDemux: false, canMux: true),
         .init(name: "wav", description: "WAV / WAVE (Waveform Audio)", canDemux: true, canMux: true),
+        .init(name: "webvtt", description: "WebVTT subtitle", canDemux: true, canMux: true),
     ]
 
     public static let codecs: [CodecInfo] = [
         .init(name: "aac", description: "AAC (Advanced Audio Coding) via AudioToolbox", kind: "A", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "ac3", description: "ATSC A/52A (AC-3) via AudioToolbox", kind: "A", canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "alac", description: "ALAC (Apple Lossless Audio Codec)", kind: "A", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
+        .init(name: "ass", description: "ASS (Advanced SubStation Alpha) subtitle", kind: "S", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "av1", description: "Alliance for Open Media AV1 (hardware decode)", kind: "V", canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "eac3", description: "ATSC A/52B (E-AC-3) via AudioToolbox", kind: "A", canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "flac", description: "FLAC (Free Lossless Audio Codec)", kind: "A", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
+        .init(name: "gif", description: "CompuServe GIF (ImageIO)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "h264", description: "H.264 / AVC / MPEG-4 AVC (VideoToolbox)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "hevc", description: "H.265 / HEVC (VideoToolbox)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "mjpeg", description: "Motion JPEG (VideoToolbox)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: false),
+        .init(name: "mov_text", description: "3GPP Timed Text subtitle", kind: "S", canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "mp3", description: "MP3 (MPEG audio layer 3)", kind: "A", canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(name: "opus", description: "Opus (in CAF/MP4 via AudioToolbox)", kind: "A", canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(name: "pam", description: "PAM (Portable AnyMap) image", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_f32le", description: "PCM 32-bit floating point little-endian", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_s16be", description: "PCM signed 16-bit big-endian", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_s16le", description: "PCM signed 16-bit little-endian", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_s24le", description: "PCM signed 24-bit little-endian", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_s32le", description: "PCM signed 32-bit little-endian", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "pcm_u8", description: "PCM unsigned 8-bit", kind: "A", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(name: "pgm", description: "PGM (Portable GrayMap) image", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "png", description: "PNG (Portable Network Graphics) image", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(name: "ppm", description: "PPM (Portable PixelMap) image", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(name: "prores", description: "Apple ProRes (VideoToolbox)", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: false),
         .init(name: "rawvideo", description: "raw uncompressed video", kind: "V", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(name: "srt", description: "SubRip subtitle", kind: "S", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(name: "webvtt", description: "WebVTT subtitle", kind: "S", canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
     ]
 
     public static let filters: [FilterInfo] = [
+        .init(name: "afade", signature: "A->A", description: "Fade the input audio in or out."),
         .init(name: "aformat", signature: "A->A", description: "Convert audio sample format, sample rate, or channels."),
+        .init(name: "amix", signature: "N->A", description: "Audio mixing via vDSP."),
+        .init(name: "anoisesrc", signature: "|->A", description: "Generate audio noise signal."),
         .init(name: "anull", signature: "A->A", description: "Pass audio source unchanged to the output."),
+        .init(name: "anullsrc", signature: "|->A", description: "Null audio source."),
         .init(name: "aresample", signature: "A->A", description: "Resample audio data via AudioToolbox."),
+        .init(name: "atempo", signature: "A->A", description: "Adjust audio tempo without changing pitch."),
+        .init(name: "bandpass", signature: "A->A", description: "Apply a two-pole Butterworth band-pass filter via vDSP.Biquad."),
         .init(name: "boxblur", signature: "V->V", description: "Blur the input video using Accelerate vImage box convolution."),
+        .init(name: "color", signature: "|->V", description: "Provide an uniformly colored input."),
+        .init(name: "concat", signature: "N->N", description: "Concatenate audio and video streams."),
         .init(name: "crop", signature: "V->V", description: "Crop the input video to W:H[:X:Y]."),
+        .init(name: "drawbox", signature: "V->V", description: "Draw a colored box on the input video."),
         .init(name: "eq", signature: "V->V", description: "Adjust brightness, contrast, and saturation via Accelerate vImage."),
+        .init(name: "equalizer", signature: "A->A", description: "Apply two-pole peaking equalization filter via vDSP.Biquad."),
+        .init(name: "fade", signature: "V->V", description: "Fade-in/out applied to input video."),
         .init(name: "format", signature: "V->V", description: "Convert the input video to one of the specified pixel formats."),
         .init(name: "fps", signature: "V->V", description: "Force constant frame rate."),
         .init(name: "gblur", signature: "V->V", description: "Apply Gaussian-like blur via Accelerate vImage tent convolution."),
         .init(name: "hflip", signature: "V->V", description: "Horizontally flip the input video."),
+        .init(name: "highpass", signature: "A->A", description: "Apply a high-pass filter via vDSP.Biquad."),
+        .init(name: "hstack", signature: "N->V", description: "Stack video inputs horizontally."),
+        .init(name: "hue", signature: "V->V", description: "Adjust the hue, saturation, and brightness of the input video."),
+        .init(name: "loudnorm", signature: "A->A", description: "Dynamic RMS loudness normalization."),
+        .init(name: "lowpass", signature: "A->A", description: "Apply a low-pass filter via vDSP.Biquad."),
+        .init(name: "negate", signature: "V->V", description: "Negate (invert) input video."),
         .init(name: "null", signature: "V->V", description: "Pass video source unchanged to the output."),
+        .init(name: "overlay", signature: "VV->V", description: "Overlay a video source on top of the input."),
+        .init(name: "pad", signature: "V->V", description: "Pad the input video."),
+        .init(name: "rgbtestsrc", signature: "|->V", description: "Generate RGB test pattern."),
+        .init(name: "rotate", signature: "V->V", description: "Rotate the input image via Accelerate vImage."),
         .init(name: "scale", signature: "V->V", description: "Scale the input video size via Accelerate vImage."),
+        .init(name: "setpts", signature: "V->V", description: "Set PTS for the output video frame."),
+        .init(name: "silencedetect", signature: "A->A", description: "Detect silence in audio stream."),
+        .init(name: "sine", signature: "|->A", description: "Generate sine wave audio signal."),
+        .init(name: "testsrc", signature: "|->V", description: "Generate test video pattern."),
         .init(name: "transpose", signature: "V->V", description: "Transpose rows with columns and optionally flip."),
+        .init(name: "unsharp", signature: "V->V", description: "Sharpen input video via Accelerate vImage convolution."),
         .init(name: "vflip", signature: "V->V", description: "Vertically flip the input video."),
         .init(name: "volume", signature: "A->A", description: "Change input audio volume (linear multiplier or dB)."),
+        .init(name: "vstack", signature: "N->V", description: "Stack video inputs vertically."),
+        .init(name: "yadif", signature: "V->V", description: "Deinterlace the input image."),
     ]
 
     public static func renderVersion(toolName: String) -> String {
@@ -100,7 +150,7 @@ public enum Capabilities {
         AVFoundation   native macOS 27
         VideoToolbox   native macOS 27
         AudioToolbox   native macOS 27
-        Accelerate     native vImage
+        Accelerate     native vImage + vDSP
         ImageIO        native CGImageDestination
         """
     }
@@ -130,6 +180,7 @@ public enum Capabilities {
             " .E.... = Encoding supported",
             " ..V... = Video codec",
             " ..A... = Audio codec",
+            " ..S... = Subtitle codec",
             " ...I.. = Intra frame-only codec",
             " ....L. = Lossy compression",
             " .....S = Lossless compression",
@@ -156,6 +207,8 @@ public enum Capabilities {
             "  .S. = Slice threading",
             "  A = Audio input/output",
             "  V = Video input/output",
+            "  N = Dynamic number and/or type of input/output",
+            "  | = Source or sink filter",
             "  ------",
         ]
         for filter in filters {
@@ -195,5 +248,19 @@ public enum Capabilities {
             lines.append("\(padded) \(depth)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    public static func renderProtocols() -> String {
+        """
+        Supported file protocols:
+        Input:
+          file
+          http
+          https
+          pipe
+        Output:
+          file
+          pipe
+        """
     }
 }
