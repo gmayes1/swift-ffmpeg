@@ -347,6 +347,21 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "flv" {
             return try FLVContainer.probe(url: url, displayPath: displayPath)
         }
+        if ext == "mpd" {
+            return try ExtendedContainers.probeDASH(url: url, displayPath: displayPath)
+        }
+        if ["mpg", "mpeg", "vob"].contains(ext) {
+            return try ExtendedContainers.probeMPEGPS(url: url, displayPath: displayPath)
+        }
+        if ext == "mxf" {
+            return try ExtendedContainers.probeMXF(url: url, displayPath: displayPath)
+        }
+        if ["asf", "wmv", "wma"].contains(ext) {
+            return try ExtendedContainers.probeASF(url: url, displayPath: displayPath)
+        }
+        if ext == "ivf" {
+            return try SoftwareCodecs.probeIVF(url: url, displayPath: displayPath)
+        }
 
         var tempSymlinkDir: URL?
         defer {

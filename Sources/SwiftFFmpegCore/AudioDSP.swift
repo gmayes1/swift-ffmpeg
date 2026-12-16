@@ -26,6 +26,8 @@ public enum AudioFilter: Sendable {
     case flanger(delayMs: Double, depthMs: Double, speedHz: Double)
     case dcshift(shift: Float)
     case stereotools(balance: Float, phaseInvertRight: Bool)
+    case speechnorm(peak: Float, expansion: Float)
+    case afftdn(noiseFloorDB: Double)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -232,6 +234,15 @@ public enum AudioFilter: Sendable {
                 let invR = (kv["phaser"] == "1" || kv["phaser"] == "true")
                 filters.append(.stereotools(balance: max(-1.0, min(1.0, bal)), phaseInvertRight: invR))
 
+            case "speechnorm":
+                let peak = Float((kv["p"] ?? kv["peak"]).flatMap(Double.init) ?? 0.95)
+                let exp = Float((kv["e"] ?? kv["expansion"]).flatMap(Double.init) ?? 2.0)
+                filters.append(.speechnorm(peak: max(0.05, min(1.0, peak)), expansion: max(1.0, min(50.0, exp))))
+
+            case "afftdn":
+                let nf = (kv["nf"] ?? kv["noise_floor"]).flatMap(Double.init) ?? -50.0
+                filters.append(.afftdn(noiseFloorDB: max(-80.0, min(-10.0, nf))))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -280,6 +291,8 @@ public final class AudioDSPProcessor {
             baseDelay: Double, depthSamples: Double, speedHz: Double, ring: [Float], writePos: Int, phase: Double)
         case dcshift(Float)
         case stereotools(balance: Float, phaseInvertRight: Bool)
+        case speechnorm(peak: Float, maxGain: Float, currentGain: Float)
+        case afftdn(thresholdLinear: Float)
     }
 
     private var stages: [Stage] = []
@@ -395,6 +408,10 @@ public final class AudioDSPProcessor {
                 stages.append(.dcshift(shift))
             case .stereotools(let balance, let invR):
                 stages.append(.stereotools(balance: balance, phaseInvertRight: invR))
+            case .speechnorm(let peak, let expansion):
+                stages.append(.speechnorm(peak: peak, maxGain: expansion, currentGain: 1.0))
+            case .afftdn(let nfDB):
+                stages.append(.afftdn(thresholdLinear: Float(pow(10.0, nfDB / 20.0))))
             }
         }
     }
@@ -673,6 +690,24 @@ public final class AudioDSPProcessor {
                         let base = f * channels
                         samples[base + 0] *= lGain
                         samples[base + 1] *= rGain
+                    }
+                }
+
+            case .speechnorm(let peak, let maxGain, var curGain):
+                var blockPeak: Float = 1e-4
+                vDSP_maxmgv(samples, 1, &blockPeak, vDSP_Length(samples.count))
+                let desired = min(maxGain, peak / max(blockPeak, 1e-4))
+                curGain = 0.85 * curGain + 0.15 * desired
+                for i in samples.indices {
+                    samples[i] = max(-1.0, min(1.0, samples[i] * curGain))
+                }
+                stages[idx] = .speechnorm(peak: peak, maxGain: maxGain, currentGain: curGain)
+
+            case .afftdn(let thresh):
+                for i in samples.indices {
+                    let mag = abs(samples[i])
+                    if mag < thresh {
+                        samples[i] *= (mag / max(thresh, 1e-6)) * 0.25
                     }
                 }
             }

@@ -248,6 +248,52 @@ public enum AVIContainer {
         return riffChunk(id: "RIFF", body: aviBody)
     }
 
+    public static func muxFromAsset(job: TranscodeJob) async throws {
+        let asset = AVURLAsset(
+            url: RemuxPipeline.makeAssetURL(from: job.inputPath),
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        )
+        let tracks = try await asset.load(.tracks)
+        guard let vTrack = tracks.first(where: { $0.mediaType == .video }) else {
+            throw FFmpegError.noMatchingStream("0:v:0")
+        }
+        let (natSize, nominalFPS) = try await vTrack.load(.naturalSize, .nominalFrameRate)
+        let w = max(2, Int(natSize.width.rounded()))
+        let h = max(2, Int(natSize.height.rounded()))
+        let fps = nominalFPS > 0 ? Double(nominalFPS) : 25.0
+
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(track: vTrack, outputSettings: nil)
+        let provider = reader.outputProvider(for: out)
+        try reader.start()
+
+        var frames: [Data] = []
+        while let sample = try await provider.next() {
+            sample.withUnsafeSampleBuffer { cmBuf in
+                guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return }
+                var total = 0
+                var ptr: UnsafeMutablePointer<CChar>?
+                guard
+                    CMBlockBufferGetDataPointer(
+                        block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr
+                    ) == noErr, let ptr, total > 0
+                else { return }
+                frames.append(Data(bytes: ptr, count: total))
+            }
+        }
+        try AssetReaderGuard.verifyCompleted(reader, context: "AVI mux reader")
+
+        let aviData = encodeAVI(width: w, height: h, fps: fps, fourCC: "H264", videoFrames: frames)
+        let (fd, shouldClose) = try OutputStaging.openWritableDescriptor(
+            path: job.outputPath,
+            overwrite: job.overwriteExisting
+        )
+        defer { if shouldClose { try? fd.close() } }
+        try aviData.withUnsafeBytes { raw in
+            try RawPixelPipeline.writeAll(raw, to: fd)
+        }
+    }
+
     private static func riffChunk(id: String, body: Data) -> Data {
         var out = Data(capacity: 8 + body.count + (body.count & 1))
         out.append(contentsOf: id.utf8.prefix(4))
@@ -418,6 +464,74 @@ public enum FLVContainer {
             appendBE32(&out, UInt32(11 + size))
         }
         return out
+    }
+
+    public static func muxFromAsset(job: TranscodeJob) async throws {
+        let asset = AVURLAsset(
+            url: RemuxPipeline.makeAssetURL(from: job.inputPath),
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        )
+        let tracks = try await asset.load(.tracks)
+        let vTrack = tracks.first(where: { $0.mediaType == .video })
+        let aTrack = tracks.first(where: { $0.mediaType == .audio })
+        guard vTrack != nil || aTrack != nil else {
+            throw FFmpegError.noMatchingStream("0")
+        }
+
+        let reader = try AVAssetReader(asset: asset)
+        let vProv = vTrack.map { reader.outputProvider(for: AVAssetReaderTrackOutput(track: $0, outputSettings: nil)) }
+        let aProv = aTrack.map { reader.outputProvider(for: AVAssetReaderTrackOutput(track: $0, outputSettings: nil)) }
+        try reader.start()
+
+        var tags: [Tag] = []
+        if let vProv {
+            while let sample = try await vProv.next() {
+                let ts = UInt32(max(0, Int((sample.presentationTimeStamp.seconds * 1000.0).rounded())))
+                sample.withUnsafeSampleBuffer { cmBuf in
+                    guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return }
+                    var total = 0
+                    var ptr: UnsafeMutablePointer<CChar>?
+                    guard
+                        CMBlockBufferGetDataPointer(
+                            block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr
+                        ) == noErr, let ptr, total > 0
+                    else { return }
+                    var payload = Data([0x17, 0x01, 0x00, 0x00, 0x00])
+                    payload.append(Data(bytes: ptr, count: total))
+                    tags.append(Tag(type: 9, timestampMillis: ts, payload: payload))
+                }
+            }
+        }
+        if let aProv {
+            while let sample = try await aProv.next() {
+                let ts = UInt32(max(0, Int((sample.presentationTimeStamp.seconds * 1000.0).rounded())))
+                sample.withUnsafeSampleBuffer { cmBuf in
+                    guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return }
+                    var total = 0
+                    var ptr: UnsafeMutablePointer<CChar>?
+                    guard
+                        CMBlockBufferGetDataPointer(
+                            block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr
+                        ) == noErr, let ptr, total > 0
+                    else { return }
+                    var payload = Data([0xAF, 0x01])
+                    payload.append(Data(bytes: ptr, count: total))
+                    tags.append(Tag(type: 8, timestampMillis: ts, payload: payload))
+                }
+            }
+        }
+        try AssetReaderGuard.verifyCompleted(reader, context: "FLV mux reader")
+        tags.sort { $0.timestampMillis < $1.timestampMillis }
+
+        let flvData = encodeFLV(hasVideo: vTrack != nil, hasAudio: aTrack != nil, tags: tags)
+        let (fd, shouldClose) = try OutputStaging.openWritableDescriptor(
+            path: job.outputPath,
+            overwrite: job.overwriteExisting
+        )
+        defer { if shouldClose { try? fd.close() } }
+        try flvData.withUnsafeBytes { raw in
+            try RawPixelPipeline.writeAll(raw, to: fd)
+        }
     }
 
     private static func appendBE32(_ data: inout Data, _ v: UInt32) {

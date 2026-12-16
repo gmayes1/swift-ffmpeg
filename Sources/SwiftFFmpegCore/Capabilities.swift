@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.5.0"
+    public static let version = "0.6.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -43,12 +43,16 @@ public enum Capabilities {
 
     public static let formats: [FormatInfo] = [
         .init(name: "aiff", description: "Audio IFF", canDemux: true, canMux: true),
+        .init(name: "asf", description: "ASF (Advanced / Active Streaming Format)", canDemux: true, canMux: false),
         .init(
             name: "ass", description: "SSA (SubStation Alpha) subtitle", canDemux: true, canMux: true),
         .init(
             name: "avfoundation", description: "AVFoundation input device", canDemux: true, canMux: false),
+        .init(name: "avi", description: "AVI (Audio Video Interleaved)", canDemux: true, canMux: true),
         .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", canDemux: true, canMux: true),
         .init(name: "caf", description: "Apple Core Audio Format", canDemux: true, canMux: true),
+        .init(
+            name: "dash", description: "MPEG-DASH (Dynamic Adaptive Streaming over HTTP)", canDemux: true, canMux: true),
         .init(
             name: "f32be", description: "PCM 32-bit floating-point big-endian", canDemux: false,
             canMux: true),
@@ -62,6 +66,7 @@ public enum Capabilities {
             name: "f64le", description: "PCM 64-bit floating-point little-endian", canDemux: false,
             canMux: true),
         .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: false),
+        .init(name: "flv", description: "FLV (Flash Video)", canDemux: true, canMux: true),
         .init(
             name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true,
             canMux: true),
@@ -69,6 +74,7 @@ public enum Capabilities {
             name: "heic", description: "High Efficiency Image File Format", canDemux: true, canMux: true),
         .init(name: "hls", description: "Apple HTTP Live Streaming", canDemux: false, canMux: true),
         .init(name: "image2", description: "image2 sequence", canDemux: true, canMux: true),
+        .init(name: "ivf", description: "On2 IVF (VP8/VP9/AV1 elementary)", canDemux: true, canMux: true),
         .init(name: "jpeg", description: "JPEG image", canDemux: true, canMux: true),
         .init(
             name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
@@ -78,10 +84,14 @@ public enum Capabilities {
         .init(name: "mov", description: "QuickTime / MOV", canDemux: true, canMux: true),
         .init(name: "mp3", description: "MP3 (MPEG audio layer 3)", canDemux: true, canMux: false),
         .init(name: "mp4", description: "MP4 (MPEG-4 Part 14)", canDemux: true, canMux: true),
+        .init(name: "mpeg", description: "MPEG-1/2 Program Stream", canDemux: true, canMux: false),
         .init(
             name: "mpegts", description: "MPEG-TS (MPEG-2 Transport Stream)", canDemux: true, canMux: true
         ),
+        .init(name: "mxf", description: "MXF (Material eXchange Format)", canDemux: true, canMux: false),
         .init(name: "null", description: "raw null video/audio", canDemux: false, canMux: true),
+        .init(name: "ogg", description: "Ogg (Vorbis/Opus/Theora)", canDemux: true, canMux: true),
+        .init(name: "opus", description: "Ogg Opus", canDemux: true, canMux: true),
         .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
         .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
         .init(name: "png", description: "PNG image", canDemux: true, canMux: true),
@@ -251,6 +261,24 @@ public enum Capabilities {
         .init(
             name: "adpcm_ima_wav", description: "ADPCM IMA WAV (pure Swift)", kind: "A", canDecode: true,
             canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "theora", description: "Theora bitstream parser (Ogg)", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "truehd", description: "TrueHD bitstream parser", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: false, isLossless: true),
+        .init(
+            name: "vorbis", description: "Vorbis bitstream parser (Ogg)", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "vp8", description: "On2 VP8 bitstream parser (IVF/WebM)", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "vp9", description: "Google VP9 bitstream parser (IVF/WebM)", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
     ]
 
     public static let filters: [FilterInfo] = [
@@ -258,18 +286,22 @@ public enum Capabilities {
             name: "acompressor", signature: "A->A", description: "Dynamic range compressor via vDSP."),
         .init(name: "aecho", signature: "A->A", description: "Add echoing to the audio."),
         .init(name: "afade", signature: "A->A", description: "Fade the input audio in or out."),
+        .init(name: "afftdn", signature: "A->A", description: "Denoise audio samples with spectral gating."),
         .init(
             name: "amerge", signature: "N->A",
             description: "Merge two or more audio streams into a single multi-channel stream."),
         .init(name: "channelsplit", signature: "A->N", description: "Split audio into per-channel streams."),
         .init(name: "chromakey", signature: "V->V", description: "Turns a certain color into transparency."),
+        .init(name: "chromashift", signature: "V->V", description: "Shift chroma channels horizontally."),
         .init(name: "colorkey", signature: "V->V", description: "Turns a certain color into transparency."),
         .init(name: "curves", signature: "V->V", description: "Adjust components curves via LUT."),
         .init(name: "dcshift", signature: "A->A", description: "Apply a DC shift to the audio."),
         .init(name: "drawtext", signature: "V->V", description: "Draw text on top of video frames using CoreText."),
         .init(name: "edgedetect", signature: "V->V", description: "Detect edges via vImage convolution."),
         .init(name: "flanger", signature: "A->A", description: "Apply a flanging effect to the audio."),
+        .init(name: "lenscorrection", signature: "V->V", description: "Rectify image by correcting lens distortion."),
         .init(name: "lutrgb", signature: "V->V", description: "Compute and apply expression LUT to RGB channels."),
+        .init(name: "speechnorm", signature: "A->A", description: "Speech normalizer."),
         .init(name: "stereotools", signature: "A->A", description: "Adjust stereo balance and phase."),
         .init(name: "vignette", signature: "V->V", description: "Make or reverse a vignette effect."),
         .init(

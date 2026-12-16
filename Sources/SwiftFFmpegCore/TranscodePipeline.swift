@@ -192,8 +192,59 @@ public enum TranscodePipeline {
             }
         }
 
-        // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls / .ogg / .opus
-        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "opus"].contains(outExt) {
+        // 3b. Network streaming output (udp://, tcp://, rtp://)
+        if job.outputPath.hasPrefix("udp://") || job.outputPath.hasPrefix("tcp://")
+            || job.outputPath.hasPrefix("rtp://")
+        {
+            guard let url = URL(string: job.outputPath), let host = url.host, let port = url.port else {
+                throw FFmpegError.invalidArguments("Invalid network output URL '\(job.outputPath)'")
+            }
+            let tempDir = FileManager.default.temporaryDirectory
+                .appending(component: "swift-ffmpeg-net-" + UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let tsFile = tempDir.appending(component: "stream.ts")
+            var tsJob = job
+            tsJob.outputPath = tsFile.path(percentEncoded: false)
+            tsJob.outputFormat = "ts"
+            tsJob.overwriteExisting = true
+            try await run(job: tsJob)
+
+            let tsData = try Data(contentsOf: tsFile)
+            let isTCP = job.outputPath.hasPrefix("tcp://")
+            let isRTP = job.outputPath.hasPrefix("rtp://")
+            let packetBytes = 188 * 7  // 1316-byte standard MTU-safe MPEG-TS datagram
+            var seq: UInt16 = 0
+            var offset = 0
+            while offset < tsData.count {
+                let end = min(tsData.count, offset + packetBytes)
+                let slice = Data(tsData[offset..<end])
+                let payload =
+                    isRTP
+                    ? NetworkStreaming.RTPPacket(
+                        payloadType: 33,
+                        marker: end == tsData.count,
+                        sequenceNumber: seq,
+                        timestamp: UInt32(seq) * 3000,
+                        ssrc: 0x5357_4646,
+                        payload: slice
+                    ).encode()
+                    : slice
+                try await NetworkStreaming.sendDatagram(
+                    host: host,
+                    port: UInt16(port),
+                    useTCP: isTCP,
+                    payload: payload
+                )
+                seq &+= 1
+                offset = end
+            }
+            return
+        }
+
+        // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls / .ogg / .opus / .avi / .flv
+        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "opus", "avi", "flv"].contains(outExt) {
             try await runStagedCustomContainer(job: job, outExt: outExt)
             return
         }
@@ -313,6 +364,10 @@ public enum TranscodePipeline {
             try await MatroskaContainer.muxFromAsset(job: muxJob)
         } else if outExt == "ogg" || outExt == "opus" {
             try await OggContainer.muxFromAsset(job: muxJob)
+        } else if outExt == "avi" {
+            try await AVIContainer.muxFromAsset(job: muxJob)
+        } else if outExt == "flv" {
+            try await FLVContainer.muxFromAsset(job: muxJob)
         } else if outExt == "m3u8" || outExt == "hls" {
             try await MpegTSContainer.muxHLS(job: muxJob)
         } else {

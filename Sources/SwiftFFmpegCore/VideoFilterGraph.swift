@@ -40,6 +40,8 @@ public enum VideoFilter: Sendable {
     case drawtext(
         text: String, xExpr: FilterExpr, yExpr: FilterExpr, fontSize: Double, fontName: String,
         rgba: (UInt8, UInt8, UInt8, UInt8))
+    case lenscorrection(k1: Double, k2: Double)
+    case chromashift(cbh: Int, crh: Int)
     case format(RawPixelFormat)
     case fps(Double)
 
@@ -337,6 +339,16 @@ public enum VideoFilter: Sendable {
                         rgba: parseColorRGBA(colorRaw)
                     )
                 )
+
+            case "lenscorrection":
+                let k1 = kv["k1"].flatMap(Double.init) ?? 0.0
+                let k2 = kv["k2"].flatMap(Double.init) ?? 0.0
+                result.append(.lenscorrection(k1: max(-1.0, min(1.0, k1)), k2: max(-1.0, min(1.0, k2))))
+
+            case "chromashift":
+                let cbh = kv["cbh"].flatMap(Int.init) ?? 2
+                let crh = kv["crh"].flatMap(Int.init) ?? -2
+                result.append(.chromashift(cbh: max(-64, min(64, cbh)), crh: max(-64, min(64, crh))))
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -1192,6 +1204,66 @@ public struct VideoFilterProcessor: Sendable {
                 CTLineDraw(line, ctx)
             }
             return Self.unpremultiply(premul)
+
+        case .lenscorrection(let k1, let k2):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            let cx = Double(inW) * 0.5
+            let cy = Double(inH) * 0.5
+            let norm = max(1.0, hypot(cx, cy))
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        let ny = (Double(y) - cy) / norm
+                        for x in 0..<inW {
+                            let nx = (Double(x) - cx) / norm
+                            let r2 = nx * nx + ny * ny
+                            let scale = 1.0 + k1 * r2 + k2 * r2 * r2
+                            let sx = max(0, min(inW - 1, Int((cx + nx * scale * norm).rounded())))
+                            let sy = max(0, min(inH - 1, Int((cy + ny * scale * norm).rounded())))
+                            let sOff = sy * srcBuf.rowBytes + sx * 4
+                            let dOff = x * 4
+                            for c in 0..<4 {
+                                dRow.storeBytes(
+                                    of: sBase.load(fromByteOffset: sOff + c, as: UInt8.self), toByteOffset: dOff + c,
+                                    as: UInt8.self)
+                            }
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .chromashift(let cbh, let crh):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let bx = max(0, min(inW - 1, x + cbh))
+                            let rx = max(0, min(inW - 1, x + crh))
+                            let off = x * 4
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: bx * 4 + 0, as: UInt8.self), toByteOffset: off + 0,
+                                as: UInt8.self)
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 1, as: UInt8.self), toByteOffset: off + 1,
+                                as: UInt8.self)
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: rx * 4 + 2, as: UInt8.self), toByteOffset: off + 2,
+                                as: UInt8.self)
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
         }
     }
 

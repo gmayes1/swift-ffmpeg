@@ -19,6 +19,9 @@ public enum AudioSampleFormat: String, Sendable {
     case f32be
     case f64le
     case f64be
+    case mulaw
+    case alaw
+    case imaAdpcm
 
     public init?(ffmpegFormat: String) {
         switch ffmpegFormat.lowercased() {
@@ -34,13 +37,17 @@ public enum AudioSampleFormat: String, Sendable {
         case "f32be", "pcm_f32be": self = .f32be
         case "f64le", "pcm_f64le": self = .f64le
         case "f64be", "pcm_f64be": self = .f64be
+        case "mulaw", "pcm_mulaw": self = .mulaw
+        case "alaw", "pcm_alaw": self = .alaw
+        case "adpcm_ima_wav", "ima_adpcm", "imaadpcm": self = .imaAdpcm
         default: return nil
         }
     }
 
     public var bitDepth: Int {
         switch self {
-        case .u8, .s8: 8
+        case .u8, .s8, .mulaw, .alaw: 8
+        case .imaAdpcm: 4
         case .s16le, .s16be: 16
         case .s24le, .s24be: 24
         case .s32le, .s32be, .f32le, .f32be: 32
@@ -418,6 +425,9 @@ public enum AudioPipeline {
             || targetFormat == .f32be
             || targetFormat == .f64le
             || targetFormat == .f64be
+            || targetFormat == .mulaw
+            || targetFormat == .alaw
+            || targetFormat == .imaAdpcm
         let decodeAsFloat = !dsp.isIdentity || needsFloatConvert
         var outputSettings: [String: any Sendable] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -822,6 +832,29 @@ public enum AudioPipeline {
                 scratch.i32[i] = (targetFormat == .s32be) ? val.bigEndian : val.littleEndian
             }
             try RawPixelPipeline.writeAll(scratch.i32.span.bytes, to: outputFD)
+        case .mulaw:
+            scratch.u8.resize(count: sampleCount, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(scratch.scaled[i], -1.0), 1.0)
+                scratch.u8[i] = PureSwiftAudioCodecs.encodeMuLawSample(Int16((clamped * 32767.0).rounded()))
+            }
+            try RawPixelPipeline.writeAll(scratch.u8.span.bytes, to: outputFD)
+        case .alaw:
+            scratch.u8.resize(count: sampleCount, defaultValue: 0)
+            for i in 0..<sampleCount {
+                let clamped = min(max(scratch.scaled[i], -1.0), 1.0)
+                scratch.u8[i] = PureSwiftAudioCodecs.encodeALawSample(Int16((clamped * 32767.0).rounded()))
+            }
+            try RawPixelPipeline.writeAll(scratch.u8.span.bytes, to: outputFD)
+        case .imaAdpcm:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                let clamped = min(max(scratch.scaled[i], -1.0), 1.0)
+                return Int16((clamped * 32767.0).rounded())
+            }
+            let encoded = PureSwiftAudioCodecs.encodeIMAADPCM(pcm16)
+            try encoded.withUnsafeBytes { raw in
+                try RawPixelPipeline.writeAll(raw, to: outputFD)
+            }
         }
     }
 
