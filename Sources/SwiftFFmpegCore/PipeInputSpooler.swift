@@ -35,6 +35,8 @@ public enum PipeInputSpooler {
             if bytes[0...3] == [0x1A, 0x45, 0xDF, 0xA3] { return "mkv" }  // EBML
             if bytes[0...3] == [0x47, 0x49, 0x46, 0x38] { return "gif" }  // GIF8
             if bytes[0...3] == [0x89, 0x50, 0x4E, 0x47] { return "png" }  // PNG
+            if bytes[0...3] == [0x4F, 0x67, 0x67, 0x53] { return "ogg" }  // OggS
+            if bytes[0...3] == [0x46, 0x4C, 0x56, 0x01] { return "flv" }  // FLV\x01
             if bytes[0...2] == [0xFF, 0xD8, 0xFF] { return "jpg" }  // JPEG
             if bytes[0...2] == [0x49, 0x44, 0x33] { return "mp3" }  // ID3
             if bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 { return "mp3" }  // MPEG audio sync

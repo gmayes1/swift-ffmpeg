@@ -22,6 +22,10 @@ public enum AudioFilter: Sendable {
     case alimiter(limitLinear: Float, attackMs: Double, releaseMs: Double)
     case silencedetect(noiseDB: Double, durationSeconds: Double)
     case volumedetect
+    case aecho(inGain: Float, outGain: Float, delayMs: Double, decay: Float)
+    case flanger(delayMs: Double, depthMs: Double, speedHz: Double)
+    case dcshift(shift: Float)
+    case stereotools(balance: Float, phaseInvertRight: Bool)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -193,6 +197,41 @@ public enum AudioFilter: Sendable {
             case "volumedetect":
                 filters.append(.volumedetect)
 
+            case "aecho":
+                let inGain = Float(
+                    (kv["in_gain"] ?? (positional.count > 0 ? positional[0] : nil)).flatMap(Double.init) ?? 0.6)
+                let outGain = Float(
+                    (kv["out_gain"] ?? (positional.count > 1 ? positional[1] : nil)).flatMap(Double.init) ?? 0.3)
+                let delayMs =
+                    (kv["delays"] ?? (positional.count > 2 ? positional[2] : nil)).flatMap(Double.init) ?? 100.0
+                let decay = Float(
+                    (kv["decays"] ?? (positional.count > 3 ? positional[3] : nil)).flatMap(Double.init) ?? 0.5)
+                filters.append(
+                    .aecho(
+                        inGain: max(0.0, min(1.0, inGain)),
+                        outGain: max(0.0, min(1.0, outGain)),
+                        delayMs: max(1.0, min(2000.0, delayMs)),
+                        decay: max(0.0, min(0.95, decay))
+                    ))
+
+            case "flanger":
+                let delay = kv["delay"].flatMap(Double.init) ?? 2.0
+                let depth = kv["depth"].flatMap(Double.init) ?? 2.0
+                let speed = kv["speed"].flatMap(Double.init) ?? 0.5
+                filters.append(
+                    .flanger(
+                        delayMs: max(0.1, min(30.0, delay)), depthMs: max(0.0, min(10.0, depth)),
+                        speedHz: max(0.1, min(10.0, speed))))
+
+            case "dcshift":
+                let shift = Float((kv["shift"] ?? positional.first).flatMap(Double.init) ?? 0.0)
+                filters.append(.dcshift(shift: max(-1.0, min(1.0, shift))))
+
+            case "stereotools":
+                let bal = Float((kv["balance_out"] ?? kv["balance_in"]).flatMap(Double.init) ?? 0.0)
+                let invR = (kv["phaser"] == "1" || kv["phaser"] == "true")
+                filters.append(.stereotools(balance: max(-1.0, min(1.0, bal)), phaseInvertRight: invR))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -236,6 +275,11 @@ public final class AudioDSPProcessor {
         case silencedetect(
             thresholdLinear: Float, minDuration: Double, inSilence: Bool, silenceStart: Double)
         case volumedetect(sampleCount: Int, sumSquares: Double, peakLinear: Double)
+        case aecho(inGain: Float, outGain: Float, delayFrames: Int, decay: Float, ring: [Float], writePos: Int)
+        case flanger(
+            baseDelay: Double, depthSamples: Double, speedHz: Double, ring: [Float], writePos: Int, phase: Double)
+        case dcshift(Float)
+        case stereotools(balance: Float, phaseInvertRight: Bool)
     }
 
     private var stages: [Stage] = []
@@ -331,6 +375,26 @@ public final class AudioDSPProcessor {
                     ))
             case .volumedetect:
                 stages.append(.volumedetect(sampleCount: 0, sumSquares: 0.0, peakLinear: 0.0))
+            case .aecho(let inGain, let outGain, let delayMs, let decay):
+                let delayFrames = max(1, Int((delayMs * 0.001 * self.sampleRate).rounded()))
+                stages.append(
+                    .aecho(
+                        inGain: inGain, outGain: outGain, delayFrames: delayFrames, decay: decay,
+                        ring: [Float](repeating: 0, count: delayFrames * self.channels), writePos: 0
+                    ))
+            case .flanger(let delayMs, let depthMs, let speedHz):
+                let baseSamples = max(1.0, delayMs * 0.001 * self.sampleRate)
+                let depthSamples = depthMs * 0.001 * self.sampleRate
+                let maxBufFrames = max(64, Int(ceil(baseSamples + depthSamples)) + 4)
+                stages.append(
+                    .flanger(
+                        baseDelay: baseSamples, depthSamples: depthSamples, speedHz: speedHz,
+                        ring: [Float](repeating: 0, count: maxBufFrames * self.channels), writePos: 0, phase: 0.0
+                    ))
+            case .dcshift(let shift):
+                stages.append(.dcshift(shift))
+            case .stereotools(let balance, let invR):
+                stages.append(.stereotools(balance: balance, phaseInvertRight: invR))
             }
         }
     }
@@ -553,6 +617,64 @@ public final class AudioDSPProcessor {
                 stages[idx] = .atempo(factor: factor, remainder: nextRem)
                 samples = emitted
                 scratch = [Float](repeating: 0, count: samples.count)
+
+            case .aecho(let inGain, let outGain, let delayFrames, let decay, var ring, var writePos):
+                let frames = samples.count / channels
+                for f in 0..<frames {
+                    let base = f * channels
+                    let rBase = writePos * channels
+                    for c in 0..<channels {
+                        let x = samples[base + c]
+                        let delayed = ring[rBase + c]
+                        let y = outGain * (x * inGain + delayed * decay)
+                        ring[rBase + c] = x + delayed * decay
+                        samples[base + c] = max(-1.0, min(1.0, y))
+                    }
+                    writePos = (writePos + 1) % delayFrames
+                }
+                stages[idx] = .aecho(
+                    inGain: inGain, outGain: outGain, delayFrames: delayFrames, decay: decay, ring: ring,
+                    writePos: writePos)
+
+            case .flanger(let baseDelay, let depthSamples, let speedHz, var ring, var writePos, var phase):
+                let bufFrames = ring.count / channels
+                let frames = samples.count / channels
+                let phaseInc = 2.0 * Double.pi * speedHz / sampleRate
+                for f in 0..<frames {
+                    let curDelay = baseDelay + depthSamples * (0.5 + 0.5 * sin(phase))
+                    let delayInt = Int(curDelay)
+                    let readPos = (writePos - delayInt + bufFrames) % bufFrames
+                    let base = f * channels
+                    let wBase = writePos * channels
+                    let rBase = readPos * channels
+                    for c in 0..<channels {
+                        let x = samples[base + c]
+                        ring[wBase + c] = x
+                        samples[base + c] = max(-1.0, min(1.0, 0.5 * (x + ring[rBase + c])))
+                    }
+                    writePos = (writePos + 1) % bufFrames
+                    phase += phaseInc
+                }
+                stages[idx] = .flanger(
+                    baseDelay: baseDelay, depthSamples: depthSamples, speedHz: speedHz, ring: ring, writePos: writePos,
+                    phase: phase)
+
+            case .dcshift(let shift):
+                for i in samples.indices {
+                    samples[i] = max(-1.0, min(1.0, samples[i] + shift))
+                }
+
+            case .stereotools(let balance, let invR):
+                if channels >= 2 {
+                    let lGain: Float = balance > 0 ? (1.0 - balance) : 1.0
+                    let rGain: Float = (balance < 0 ? (1.0 + balance) : 1.0) * (invR ? -1.0 : 1.0)
+                    let frames = samples.count / channels
+                    for f in 0..<frames {
+                        let base = f * channels
+                        samples[base + 0] *= lGain
+                        samples[base + 1] *= rGain
+                    }
+                }
             }
         }
 

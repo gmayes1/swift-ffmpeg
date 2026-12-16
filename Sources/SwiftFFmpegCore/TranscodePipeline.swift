@@ -192,8 +192,8 @@ public enum TranscodePipeline {
             }
         }
 
-        // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls with filters/transcoding
-        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls"].contains(outExt) {
+        // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls / .ogg / .opus
+        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "opus"].contains(outExt) {
             try await runStagedCustomContainer(job: job, outExt: outExt)
             return
         }
@@ -294,7 +294,7 @@ public enum TranscodePipeline {
         // Preserve Opus / FLAC / Vorbis compat or convert smoothly via MOV/PCM when targeting Matroska
         if intermediateJob.videoCodec == nil { intermediateJob.videoCodec = "h264" }
         if intermediateJob.audioCodec == nil {
-            intermediateJob.audioCodec = (outExt == "webm") ? "opus" : "aac"
+            intermediateJob.audioCodec = (outExt == "webm" || outExt == "ogg" || outExt == "opus") ? "opus" : "aac"
         }
         try await run(job: intermediateJob)
 
@@ -311,6 +311,8 @@ public enum TranscodePipeline {
 
         if outExt == "mkv" || outExt == "webm" {
             try await MatroskaContainer.muxFromAsset(job: muxJob)
+        } else if outExt == "ogg" || outExt == "opus" {
+            try await OggContainer.muxFromAsset(job: muxJob)
         } else if outExt == "m3u8" || outExt == "hls" {
             try await MpegTSContainer.muxHLS(job: muxJob)
         } else {

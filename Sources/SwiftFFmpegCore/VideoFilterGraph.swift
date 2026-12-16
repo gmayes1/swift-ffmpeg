@@ -31,6 +31,11 @@ public enum VideoFilter: Sendable {
         rgba: (UInt8, UInt8, UInt8, UInt8)?)
     case setpts(factor: Double)
     case yadif
+    case vignette(angle: Double)
+    case colorkey(rgba: (UInt8, UInt8, UInt8, UInt8), similarity: Double, blend: Double)
+    case curves(preset: String)
+    case lutrgb(rExpr: FilterExpr?, gExpr: FilterExpr?, bExpr: FilterExpr?)
+    case edgedetect
     case format(RawPixelFormat)
     case fps(Double)
 
@@ -280,6 +285,36 @@ public enum VideoFilter: Sendable {
                     throw FFmpegError.unsupportedFilter("fps=\(argString)")
                 }
                 result.append(.fps(rate))
+
+            case "vignette":
+                let angleRaw = kv["angle"] ?? kv["a"] ?? positional.first ?? "PI/5"
+                let angleVal = (try? FilterExprEvaluator.evaluate(angleRaw, in: .init())) ?? (Double.pi / 5.0)
+                result.append(.vignette(angle: max(0.05, min(Double.pi / 2.0, angleVal))))
+
+            case "colorkey", "chromakey":
+                let colorRaw = kv["color"] ?? kv["c"] ?? positional.first ?? "green"
+                let sim =
+                    (kv["similarity"] ?? (positional.count > 1 ? positional[1] : nil)).flatMap(Double.init) ?? 0.05
+                let blend = (kv["blend"] ?? (positional.count > 2 ? positional[2] : nil)).flatMap(Double.init) ?? 0.0
+                result.append(
+                    .colorkey(
+                        rgba: parseColorRGBA(colorRaw),
+                        similarity: max(0.001, min(1.0, sim)),
+                        blend: max(0.0, min(1.0, blend))
+                    ))
+
+            case "curves":
+                let preset = (kv["preset"] ?? kv["p"] ?? positional.first ?? "vintage").lowercased()
+                result.append(.curves(preset: preset))
+
+            case "lutrgb":
+                let rExpr = try kv["r"].map(FilterExpr.parse)
+                let gExpr = try kv["g"].map(FilterExpr.parse)
+                let bExpr = try kv["b"].map(FilterExpr.parse)
+                result.append(.lutrgb(rExpr: rExpr, gExpr: gExpr, bExpr: bExpr))
+
+            case "edgedetect":
+                result.append(.edgedetect)
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -937,6 +972,154 @@ public struct VideoFilterProcessor: Sendable {
                 }
             }
             return dest
+
+        case .vignette(let angle):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            let cx = Double(inW) * 0.5
+            let cy = Double(inH) * 0.5
+            let maxR = max(1.0, hypot(cx, cy))
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        let dy = Double(y) - cy
+                        for x in 0..<inW {
+                            let dx = Double(x) - cx
+                            let rNorm = hypot(dx, dy) / maxR
+                            let cosVal = cos(min(Double.pi * 0.5, rNorm * angle))
+                            let factor = pow(cosVal, 4.0)
+                            let off = x * 4
+                            for c in 0..<3 {
+                                let v = Double(sRow.load(fromByteOffset: off + c, as: UInt8.self)) * factor
+                                dRow.storeBytes(
+                                    of: UInt8(max(0, min(255, Int(v.rounded())))), toByteOffset: off + c, as: UInt8.self
+                                )
+                            }
+                            dRow.storeBytes(
+                                of: sRow.load(fromByteOffset: off + 3, as: UInt8.self), toByteOffset: off + 3,
+                                as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .colorkey(let keyRGBA, let similarity, let blend):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            let kR = Double(keyRGBA.0) / 255.0
+            let kG = Double(keyRGBA.1) / 255.0
+            let kB = Double(keyRGBA.2) / 255.0
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let b = sRow.load(fromByteOffset: off + 0, as: UInt8.self)
+                            let g = sRow.load(fromByteOffset: off + 1, as: UInt8.self)
+                            let r = sRow.load(fromByteOffset: off + 2, as: UInt8.self)
+                            let a = sRow.load(fromByteOffset: off + 3, as: UInt8.self)
+                            let dist =
+                                sqrt(
+                                    pow(Double(r) / 255.0 - kR, 2)
+                                        + pow(Double(g) / 255.0 - kG, 2)
+                                        + pow(Double(b) / 255.0 - kB, 2)
+                                ) / sqrt(3.0)
+                            let newAlpha: UInt8
+                            if dist <= similarity {
+                                newAlpha = 0
+                            } else if blend > 0 && dist < similarity + blend {
+                                let frac = (dist - similarity) / blend
+                                newAlpha = UInt8(max(0, min(255, Int((Double(a) * frac).rounded()))))
+                            } else {
+                                newAlpha = a
+                            }
+                            dRow.storeBytes(of: b, toByteOffset: off + 0, as: UInt8.self)
+                            dRow.storeBytes(of: g, toByteOffset: off + 1, as: UInt8.self)
+                            dRow.storeBytes(of: r, toByteOffset: off + 2, as: UInt8.self)
+                            dRow.storeBytes(of: newAlpha, toByteOffset: off + 3, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .curves(let preset):
+            var rLUT = (0..<256).map { UInt8($0) }
+            var gLUT = (0..<256).map { UInt8($0) }
+            var bLUT = (0..<256).map { UInt8($0) }
+            for i in 0..<256 {
+                let x = Double(i) / 255.0
+                switch preset {
+                case "negative":
+                    rLUT[i] = UInt8(255 - i)
+                    gLUT[i] = UInt8(255 - i)
+                    bLUT[i] = UInt8(255 - i)
+                case "darker":
+                    let v = UInt8(max(0, min(255, Int((pow(x, 1.35) * 255.0).rounded()))))
+                    rLUT[i] = v
+                    gLUT[i] = v
+                    bLUT[i] = v
+                case "lighter":
+                    let v = UInt8(max(0, min(255, Int((pow(x, 0.72) * 255.0).rounded()))))
+                    rLUT[i] = v
+                    gLUT[i] = v
+                    bLUT[i] = v
+                case "increase_contrast":
+                    let s = x < 0.5 ? 2.0 * x * x : 1.0 - 2.0 * (1.0 - x) * (1.0 - x)
+                    let v = UInt8(max(0, min(255, Int((s * 255.0).rounded()))))
+                    rLUT[i] = v
+                    gLUT[i] = v
+                    bLUT[i] = v
+                default:  // vintage
+                    rLUT[i] = UInt8(max(0, min(255, Int((pow(x, 0.88) * 255.0).rounded()))))
+                    gLUT[i] = UInt8(max(0, min(255, Int((pow(x, 1.02) * 255.0).rounded()))))
+                    bLUT[i] = UInt8(max(0, min(255, Int(((0.08 + 0.82 * pow(x, 1.15)) * 255.0).rounded()))))
+                }
+            }
+            return applyChannelLUTs(to: input, bLUT: &bLUT, gLUT: &gLUT, rLUT: &rLUT)
+
+        case .lutrgb(let rExpr, let gExpr, let bExpr):
+            var rLUT = (0..<256).map { UInt8($0) }
+            var gLUT = (0..<256).map { UInt8($0) }
+            var bLUT = (0..<256).map { UInt8($0) }
+            for i in 0..<256 {
+                let ctx = FilterExpr.Context(variables: ["val": Double(i), "maxval": 255.0, "minval": 0.0])
+                if let rExpr { rLUT[i] = UInt8(max(0, min(255, Int(rExpr.evaluate(in: ctx).rounded())))) }
+                if let gExpr { gLUT[i] = UInt8(max(0, min(255, Int(gExpr.evaluate(in: ctx).rounded())))) }
+                if let bExpr { bLUT[i] = UInt8(max(0, min(255, Int(bExpr.evaluate(in: ctx).rounded())))) }
+            }
+            return applyChannelLUTs(to: input, bLUT: &bLUT, gLUT: &gLUT, rLUT: &rLUT)
+
+        case .edgedetect:
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            var kernel: [Int16] = [
+                -1, -1, -1,
+                -1, 8, -1,
+                -1, -1, -1,
+            ]
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    var sBuf = srcBuf
+                    var dBuf = dstBuf
+                    _ = vImageConvolve_ARGB8888(
+                        &sBuf, &dBuf, nil, 0, 0, &kernel, 3, 3, 1, nil,
+                        vImage_Flags(kvImageEdgeExtend)
+                    )
+                    guard let dBase = dstBuf.data else { return }
+                    for row in 0..<inH {
+                        let rPtr = dBase.advanced(by: row * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            rPtr.storeBytes(of: 255, toByteOffset: x * 4 + 3, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
         }
     }
 
@@ -1024,6 +1207,40 @@ public struct VideoFilterProcessor: Sendable {
             input.scale(destination: dest)
             return dest
         }
+    }
+
+    private func applyChannelLUTs(
+        to input: vImage.PixelBuffer<vImage.Interleaved8x4>,
+        bLUT: inout [UInt8],
+        gLUT: inout [UInt8],
+        rLUT: inout [UInt8]
+    ) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
+        var alphaLUT = (0..<256).map { UInt8($0) }
+        let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: input.width, height: input.height)
+        input.withUnsafeVImageBuffer { srcBuf in
+            dest.withUnsafeVImageBuffer { dstBuf in
+                var sBuf = srcBuf
+                var dBuf = dstBuf
+                bLUT.withUnsafeMutableBufferPointer { bPtr in
+                    gLUT.withUnsafeMutableBufferPointer { gPtr in
+                        rLUT.withUnsafeMutableBufferPointer { rPtr in
+                            alphaLUT.withUnsafeMutableBufferPointer { aPtr in
+                                _ = vImageTableLookUp_ARGB8888(
+                                    &sBuf,
+                                    &dBuf,
+                                    bPtr.baseAddress,
+                                    gPtr.baseAddress,
+                                    rPtr.baseAddress,
+                                    aPtr.baseAddress,
+                                    vImage_Flags(kvImageNoFlags)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return dest
     }
 
     private func applyGammaLUT(

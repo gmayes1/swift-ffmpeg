@@ -338,6 +338,15 @@ public struct MediaProbe: Encodable, Sendable {
         if ["ts", "m2ts"].contains(ext) {
             return try MpegTSContainer.probe(url: url, displayPath: displayPath)
         }
+        if ["ogg", "opus"].contains(ext) {
+            return try OggContainer.probe(url: url, displayPath: displayPath)
+        }
+        if ext == "avi" {
+            return try AVIContainer.probe(url: url, displayPath: displayPath)
+        }
+        if ext == "flv" {
+            return try FLVContainer.probe(url: url, displayPath: displayPath)
+        }
 
         var tempSymlinkDir: URL?
         defer {

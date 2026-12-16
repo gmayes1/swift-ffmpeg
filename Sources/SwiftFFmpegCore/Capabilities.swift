@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "0.4.0"
+    public static let version = "0.5.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -248,12 +248,25 @@ public enum Capabilities {
         .init(
             name: "webvtt", description: "WebVTT subtitle", kind: "S", canDecode: true, canEncode: true,
             isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "adpcm_ima_wav", description: "ADPCM IMA WAV (pure Swift)", kind: "A", canDecode: true,
+            canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
     ]
 
     public static let filters: [FilterInfo] = [
         .init(
             name: "acompressor", signature: "A->A", description: "Dynamic range compressor via vDSP."),
+        .init(name: "aecho", signature: "A->A", description: "Add echoing to the audio."),
         .init(name: "afade", signature: "A->A", description: "Fade the input audio in or out."),
+        .init(name: "chromakey", signature: "V->V", description: "Turns a certain color into transparency."),
+        .init(name: "colorkey", signature: "V->V", description: "Turns a certain color into transparency."),
+        .init(name: "curves", signature: "V->V", description: "Adjust components curves via LUT."),
+        .init(name: "dcshift", signature: "A->A", description: "Apply a DC shift to the audio."),
+        .init(name: "edgedetect", signature: "V->V", description: "Detect edges via vImage convolution."),
+        .init(name: "flanger", signature: "A->A", description: "Apply a flanging effect to the audio."),
+        .init(name: "lutrgb", signature: "V->V", description: "Compute and apply expression LUT to RGB channels."),
+        .init(name: "stereotools", signature: "A->A", description: "Adjust stereo balance and phase."),
+        .init(name: "vignette", signature: "V->V", description: "Make or reverse a vignette effect."),
         .init(
             name: "aformat", signature: "A->A",
             description: "Convert audio sample format, sample rate, or channels."),
@@ -487,9 +500,16 @@ public enum Capabilities {
           http
           https
           pipe
+          rtp
+          rtsp
+          tcp
+          udp
         Output:
           file
           pipe
+          rtp
+          tcp
+          udp
         """
     }
 }

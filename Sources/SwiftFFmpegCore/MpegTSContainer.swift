@@ -470,29 +470,91 @@ public enum MpegTSContainer {
         let delegate = HLSSegmentDelegate(dir: dir, stem: stem, defaultDuration: segmentSeconds)
         writer.delegate = delegate
 
-        var pumps:
-            [(
-                provider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>,
-                receiver: AVAssetWriterInput.SampleBufferReceiver
-            )] = []
+        let hasVideo = selected.contains(where: { $0.mediaType == .video })
+        let hasAudio = selected.contains(where: { $0.mediaType == .audio })
+        let requiresTranscodeForMultiTrack = hasVideo && hasAudio
+
+        struct PumpBox: @unchecked Sendable {
+            let provider: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>
+            let receiver: AVAssetWriterInput.SampleBufferReceiver
+        }
+
+        var pumps: [PumpBox] = []
         for track in selected {
             let desc = try await track.load(.formatDescriptions).first
-            let readerOut = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            let provider = reader.outputProvider(for: readerOut)
-            let writerIn = AVAssetWriterInput(
-                mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: desc)
-            pumps.append((provider, writer.inputReceiver(for: writerIn)))
+            if !requiresTranscodeForMultiTrack {
+                let readerOut = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                let provider = reader.outputProvider(for: readerOut)
+                let writerIn = AVAssetWriterInput(
+                    mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: desc)
+                pumps.append(PumpBox(provider: provider, receiver: writer.inputReceiver(for: writerIn)))
+            } else if track.mediaType == .video {
+                let natSize = try await track.load(.naturalSize)
+                let w = max(2, Int(natSize.width.rounded()))
+                let h = max(2, Int(natSize.height.rounded()))
+                let readerOut = AVAssetReaderTrackOutput(
+                    track: track,
+                    outputSettings: [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    ]
+                )
+                let codecType = try MediaWriterConfig.resolveAVVideoCodecType(job.videoCodec ?? "h264")
+                let videoSettings = MediaWriterConfig.buildVideoOutputSettings(
+                    codecType: codecType,
+                    width: w,
+                    height: h,
+                    bitrate: job.videoBitrate,
+                    quality: job.videoQuality,
+                    profile: job.videoProfile,
+                    level: job.videoLevel,
+                    preset: job.preset
+                )
+                let writerIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+                pumps.append(
+                    PumpBox(
+                        provider: reader.outputProvider(for: readerOut), receiver: writer.inputReceiver(for: writerIn)))
+            } else if track.mediaType == .audio {
+                let asbd = desc.flatMap(CMAudioFormatDescriptionGetStreamBasicDescription)?.pointee
+                let sr = job.sampleRate ?? Int(asbd?.mSampleRate ?? 48_000)
+                let ch = job.channels ?? Int(asbd?.mChannelsPerFrame ?? 2)
+                let readerOut = AVAssetReaderTrackOutput(
+                    track: track,
+                    outputSettings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM,
+                        AVSampleRateKey: Double(sr),
+                        AVNumberOfChannelsKey: ch,
+                        AVLinearPCMBitDepthKey: 32,
+                        AVLinearPCMIsFloatKey: true,
+                        AVLinearPCMIsBigEndianKey: false,
+                        AVLinearPCMIsNonInterleaved: false,
+                    ]
+                )
+                let audioSettings = try AudioPipeline.audioOutputSettings(
+                    codecName: job.audioCodec ?? "aac",
+                    sampleRate: sr,
+                    channels: ch,
+                    bitrate: job.audioBitrate
+                )
+                let writerIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                pumps.append(
+                    PumpBox(
+                        provider: reader.outputProvider(for: readerOut), receiver: writer.inputReceiver(for: writerIn)))
+            }
         }
 
         try reader.start()
         try writer.start()
         writer.startSession(atSourceTime: .zero)
 
-        for pump in pumps {
-            while let sample = try await pump.provider.next() {
-                try await pump.receiver.append(sample)
+        try await withThrowingDiscardingTaskGroup { group in
+            for pump in pumps {
+                group.addTask {
+                    while let sample = try await pump.provider.next() {
+                        try await pump.receiver.append(sample)
+                    }
+                    pump.receiver.finish()
+                }
             }
-            pump.receiver.finish()
         }
         try AssetReaderGuard.verifyCompleted(reader, context: "fMP4 HLS reader")
         await writer.finishWriting()
