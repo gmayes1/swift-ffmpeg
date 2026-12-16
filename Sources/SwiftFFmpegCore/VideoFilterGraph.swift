@@ -18,7 +18,7 @@ public enum VideoFilter: Sendable {
     case format(RawPixelFormat)
     case fps(Double)
 
-    public static func parseChain(_ graph: String?) throws(FFmpegError) -> [VideoFilter] {
+    public static func parseChain(_ graph: String?) throws -> [VideoFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespaces).isEmpty else {
             return []
         }
@@ -39,7 +39,7 @@ public enum VideoFilter: Sendable {
             case "transpose":
                 let mode = Int(argString.isEmpty ? "1" : argString) ?? -1
                 guard (0...3).contains(mode) else {
-                    throw .unsupportedFilter("transpose=\(argString)")
+                    throw FFmpegError.unsupportedFilter("transpose=\(argString)")
                 }
                 result.append(.transpose(mode: mode))
             case "scale":
@@ -50,7 +50,7 @@ public enum VideoFilter: Sendable {
                       (w > 0 || w == -1 || w == -2),
                       (h > 0 || h == -1 || h == -2),
                       !(w < 0 && h < 0) else {
-                    throw .unsupportedFilter("scale=\(argString)")
+                    throw FFmpegError.unsupportedFilter("scale=\(argString)")
                 }
                 result.append(.scale(width: w, height: h))
             case "crop":
@@ -58,7 +58,7 @@ public enum VideoFilter: Sendable {
                 guard (2...4).contains(args.count),
                       let w = Int(args[0]), w > 0,
                       let h = Int(args[1]), h > 0 else {
-                    throw .unsupportedFilter("crop=\(argString)")
+                    throw FFmpegError.unsupportedFilter("crop=\(argString)")
                 }
                 let x = args.count >= 3 ? Int(args[2]) : nil
                 let y = args.count >= 4 ? Int(args[3]) : nil
@@ -70,13 +70,13 @@ public enum VideoFilter: Sendable {
                 for kv in argString.split(separator: ":") {
                     let pair = kv.split(separator: "=", maxSplits: 1)
                     guard pair.count == 2, let val = Double(pair[1]) else {
-                        throw .unsupportedFilter("eq=\(argString)")
+                        throw FFmpegError.unsupportedFilter("eq=\(argString)")
                     }
                     switch pair[0].lowercased() {
                     case "brightness": brightness = val
                     case "contrast": contrast = val
                     case "saturation": saturation = val
-                    default: throw .unsupportedFilter("eq parameter '\(pair[0])'")
+                    default: throw FFmpegError.unsupportedFilter("eq parameter '\(pair[0])'")
                     }
                 }
                 result.append(.eq(brightness: brightness, contrast: contrast, saturation: saturation))
@@ -98,17 +98,17 @@ public enum VideoFilter: Sendable {
                 result.append(.boxblur(radius: max(1.0, radius)))
             case "format":
                 guard let pf = RawPixelFormat(ffmpegName: argString) else {
-                    throw .unsupportedPixelFormat(argString)
+                    throw FFmpegError.unsupportedPixelFormat(argString)
                 }
                 result.append(.format(pf))
             case "fps":
                 let valStr = argString.split(separator: "=").last.map(String.init) ?? argString
                 guard let rate = CLIParser.parseFrameRate(valStr), rate > 0 else {
-                    throw .unsupportedFilter("fps=\(argString)")
+                    throw FFmpegError.unsupportedFilter("fps=\(argString)")
                 }
                 result.append(.fps(rate))
             default:
-                throw .unsupportedFilter(item)
+                throw FFmpegError.unsupportedFilter(item)
             }
         }
         return result

@@ -1,6 +1,16 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
+let librarySwiftSettings: [SwiftSetting] = [
+    .swiftLanguageMode(.v6),
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+    .enableUpcomingFeature("InferIsolatedConformances"),
+]
+
+let executableSwiftSettings: [SwiftSetting] = librarySwiftSettings + [
+    .defaultIsolation(MainActor.self),
+]
+
 let package = Package(
     name: "SwiftFFmpeg",
     platforms: [.macOS(.v27)],
@@ -11,23 +21,17 @@ let package = Package(
     targets: [
         .target(
             name: "SwiftFFmpegCore",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            swiftSettings: librarySwiftSettings
         ),
         .executableTarget(
             name: "swift-ffmpeg",
             dependencies: ["SwiftFFmpegCore"],
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            swiftSettings: executableSwiftSettings
         ),
         .testTarget(
             name: "SwiftFFmpegTests",
             dependencies: ["SwiftFFmpegCore"],
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            swiftSettings: librarySwiftSettings
         ),
     ]
 )

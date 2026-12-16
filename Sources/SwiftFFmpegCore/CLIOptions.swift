@@ -66,15 +66,21 @@ public struct VideoDimensions: Equatable, Sendable {
     public let width: Int
     public let height: Int
 
-    public init(width: Int, height: Int) throws(FFmpegError) {
+    public init(width: Int, height: Int) throws {
         guard width > 0, height > 0 else {
-            throw .invalidDimensions("\(width)x\(height)")
+            throw FFmpegError.invalidDimensions("\(width)x\(height)")
         }
         self.width = width
         self.height = height
     }
 
-    public init(parsing string: String) throws(FFmpegError) {
+    private init(presetWidth: Int, height: Int) {
+        precondition(presetWidth > 0 && height > 0, "Preset dimensions must be positive.")
+        self.width = presetWidth
+        self.height = height
+    }
+
+    public init(parsing string: String) throws {
         let lower = string.lowercased()
         if let named = Self.namedPresets[lower] {
             self = named
@@ -85,20 +91,20 @@ public struct VideoDimensions: Equatable, Sendable {
               let w = Int(parts[0]),
               let h = Int(parts[1]),
               w > 0, h > 0 else {
-            throw .invalidDimensions(string)
+            throw FFmpegError.invalidDimensions(string)
         }
         self.width = w
         self.height = h
     }
 
     private static let namedPresets: [String: VideoDimensions] = [
-        "hd480": try! VideoDimensions(width: 852, height: 480),
-        "hd720": try! VideoDimensions(width: 1280, height: 720),
-        "hd1080": try! VideoDimensions(width: 1920, height: 1080),
-        "uhd2160": try! VideoDimensions(width: 3840, height: 2160),
-        "4k": try! VideoDimensions(width: 3840, height: 2160),
-        "vga": try! VideoDimensions(width: 640, height: 480),
-        "qvga": try! VideoDimensions(width: 320, height: 240),
+        "hd480": VideoDimensions(presetWidth: 852, height: 480),
+        "hd720": VideoDimensions(presetWidth: 1280, height: 720),
+        "hd1080": VideoDimensions(presetWidth: 1920, height: 1080),
+        "uhd2160": VideoDimensions(presetWidth: 3840, height: 2160),
+        "4k": VideoDimensions(presetWidth: 3840, height: 2160),
+        "vga": VideoDimensions(presetWidth: 640, height: 480),
+        "qvga": VideoDimensions(presetWidth: 320, height: 240),
     ]
 }
 
@@ -192,7 +198,7 @@ public enum CLICommand: Sendable {
 }
 
 public enum CLIParser {
-    public static func parse(arguments: [String]) throws(FFmpegError) -> CLICommand {
+    public static func parse(arguments: [String]) throws -> CLICommand {
         let executableName = (arguments.first as NSString?)?.lastPathComponent ?? "swift-ffmpeg"
         var args = Array(arguments.dropFirst())
 
@@ -322,7 +328,7 @@ public enum CLIParser {
         ))
     }
 
-    private static func parseFFmpeg(args: [String], toolName: String) throws(FFmpegError) -> CLICommand {
+    private static func parseFFmpeg(args: [String], toolName: String) throws -> CLICommand {
         var seenInput = false
         var inputPath: String?
         var inputFormat: String?
@@ -415,7 +421,7 @@ public enum CLIParser {
             case "-v", "-loglevel":
                 let val = try nextValue(arg, index: &idx)
                 guard let level = LogLevel(ffmpegValue: val) else {
-                    throw .invalidArguments("Unknown loglevel: \(val)")
+                    throw FFmpegError.invalidArguments("Unknown loglevel: \(val)")
                 }
                 logLevel = level
             case "-f":
@@ -428,7 +434,7 @@ public enum CLIParser {
             case "-pix_fmt":
                 let val = try nextValue(arg, index: &idx)
                 guard let pf = RawPixelFormat(ffmpegName: val) else {
-                    throw .unsupportedPixelFormat(val)
+                    throw FFmpegError.unsupportedPixelFormat(val)
                 }
                 if !seenInput {
                     inputPixelFormat = pf
@@ -446,7 +452,7 @@ public enum CLIParser {
             case "-r":
                 let val = try nextValue(arg, index: &idx)
                 guard let rate = parseFrameRate(val), rate > 0 else {
-                    throw .invalidArguments("Invalid frame rate: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid frame rate: \(val)")
                 }
                 if !seenInput {
                     inputFrameRate = rate
@@ -456,19 +462,19 @@ public enum CLIParser {
             case "-ss":
                 let val = try nextValue(arg, index: &idx)
                 guard let secs = parseTimestamp(val), secs >= 0 else {
-                    throw .invalidArguments("Invalid start timestamp: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid start timestamp: \(val)")
                 }
                 startTime = secs
             case "-t":
                 let val = try nextValue(arg, index: &idx)
                 guard let secs = parseTimestamp(val), secs >= 0 else {
-                    throw .invalidArguments("Invalid duration: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid duration: \(val)")
                 }
                 duration = secs
             case "-to":
                 let val = try nextValue(arg, index: &idx)
                 guard let secs = parseTimestamp(val), secs >= 0 else {
-                    throw .invalidArguments("Invalid -to timestamp: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid -to timestamp: \(val)")
                 }
                 toTime = secs
             case "-i":
@@ -489,25 +495,25 @@ public enum CLIParser {
             case "-b:v", "-vb":
                 let val = try nextValue(arg, index: &idx)
                 guard let bps = parseBitrate(val), bps > 0 else {
-                    throw .invalidArguments("Invalid video bitrate: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid video bitrate: \(val)")
                 }
                 videoBitrate = bps
             case "-b:a", "-ab":
                 let val = try nextValue(arg, index: &idx)
                 guard let bps = parseBitrate(val), bps > 0 else {
-                    throw .invalidArguments("Invalid audio bitrate: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid audio bitrate: \(val)")
                 }
                 audioBitrate = bps
             case "-ar":
                 let val = try nextValue(arg, index: &idx)
                 guard let rate = Int(val), rate > 0 else {
-                    throw .invalidArguments("Invalid sample rate: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid sample rate: \(val)")
                 }
                 sampleRate = rate
             case "-ac":
                 let val = try nextValue(arg, index: &idx)
                 guard let ch = Int(val), ch > 0 else {
-                    throw .invalidArguments("Invalid channel count: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid channel count: \(val)")
                 }
                 channels = ch
             case "-vf", "-filter:v":
@@ -517,19 +523,19 @@ public enum CLIParser {
             case "-frames:v", "-vframes":
                 let val = try nextValue(arg, index: &idx)
                 guard let count = Int(val), count > 0 else {
-                    throw .invalidArguments("Invalid video frame count: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid video frame count: \(val)")
                 }
                 maxVideoFrames = count
             case "-frames:a", "-aframes":
                 let val = try nextValue(arg, index: &idx)
                 guard let count = Int(val), count > 0 else {
-                    throw .invalidArguments("Invalid audio frame count: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid audio frame count: \(val)")
                 }
                 maxAudioFrames = count
             case "-threads":
                 let val = try nextValue(arg, index: &idx)
                 guard let t = Int(val), t >= 0 else {
-                    throw .invalidArguments("Invalid thread count: \(val)")
+                    throw FFmpegError.invalidArguments("Invalid thread count: \(val)")
                 }
                 threads = t
             case "-metadata":
@@ -539,11 +545,11 @@ public enum CLIParser {
                     let value = String(val[val.index(after: eq)...])
                     metadata[key] = value
                 } else {
-                    throw .invalidArguments("Expected key=value for -metadata, got: \(val)")
+                    throw FFmpegError.invalidArguments("Expected key=value for -metadata, got: \(val)")
                 }
             default:
                 if arg.hasPrefix("-") && arg != "-" {
-                    throw .invalidArguments("Unsupported option: \(arg)")
+                    throw FFmpegError.invalidArguments("Unsupported option: \(arg)")
                 }
                 outputPath = arg
             }
@@ -551,10 +557,10 @@ public enum CLIParser {
         }
 
         guard let resolvedInput = inputPath else {
-            throw .missingInput
+            throw FFmpegError.missingInput
         }
         guard let resolvedOutput = outputPath else {
-            throw .missingOutput
+            throw FFmpegError.missingOutput
         }
 
         var job = TranscodeJob(inputPath: resolvedInput, outputPath: resolvedOutput)

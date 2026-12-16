@@ -12,7 +12,7 @@ public enum RawPixelPipeline {
         inputFD: FileDescriptor = .standardInput,
         outputFD: FileDescriptor = .standardOutput,
         threads: Int? = nil
-    ) throws(FFmpegError) {
+    ) throws {
         try convertPackedPixelStream(
             from: .rgba,
             to: .bgra,
@@ -243,8 +243,8 @@ public enum RawPixelPipeline {
             }
 
             let pixelsPerSlice = (pixelCount + workerCount - 1) / workerCount
-            let srcBaseAddr = Int(bitPattern: source)
-            let dstBaseAddr = Int(bitPattern: destination)
+            nonisolated(unsafe) let srcPtr = source
+            nonisolated(unsafe) let dstPtr = destination
             nonisolated(unsafe) var firstError: vImage_Error = kvImageNoError
 
             DispatchQueue.concurrentPerform(iterations: workerCount) { sliceIndex in
@@ -255,13 +255,13 @@ public enum RawPixelPipeline {
                 let sliceBytes = countPixels * 4
                 var perm: [UInt8] = [p0, p1, p2, p3]
                 var srcBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(bitPattern: srcBaseAddr + offset)!,
+                    data: UnsafeMutableRawPointer(mutating: srcPtr.advanced(by: offset)),
                     height: 1,
                     width: vImagePixelCount(countPixels),
                     rowBytes: sliceBytes
                 )
                 var dstBuf = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(bitPattern: dstBaseAddr + offset)!,
+                    data: dstPtr.advanced(by: offset),
                     height: 1,
                     width: vImagePixelCount(countPixels),
                     rowBytes: sliceBytes
@@ -393,8 +393,11 @@ public enum RawPixelPipeline {
                 dest.withUnsafeVImageBuffer { dstBuf in
                     var mutableDst = dstBuf
                     argbErr = alpha.withUnsafeMutableBytes { alphaBytes in
+                        guard let alphaBase = alphaBytes.baseAddress else {
+                            return vImage_Error(kvImageMemoryAllocationError)
+                        }
                         var alphaBuf = vImage_Buffer(
-                            data: alphaBytes.baseAddress!,
+                            data: alphaBase,
                             height: vImagePixelCount(h),
                             width: vImagePixelCount(w),
                             rowBytes: w

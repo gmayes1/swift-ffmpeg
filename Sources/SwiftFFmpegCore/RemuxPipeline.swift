@@ -130,7 +130,7 @@ public enum RemuxPipeline {
         let sessionStart = startTimeSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
         writer.startSession(atSourceTime: sessionStart)
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        try await withThrowingDiscardingTaskGroup { group in
             for pipe in pipes {
                 group.addTask {
                     while let sample = try await pipe.provider.next() {
@@ -139,7 +139,6 @@ public enum RemuxPipeline {
                     pipe.receiver.finish()
                 }
             }
-            try await group.waitForAll()
         }
 
         await writer.finishWriting()
@@ -230,7 +229,7 @@ public enum RemuxPipeline {
         return CMTimeRange(start: startCM, duration: durCM)
     }
 
-    public static func resolveFileType(extensionName: String) throws(FFmpegError) -> AVFileType {
+    public static func resolveFileType(extensionName: String) throws -> AVFileType {
         switch extensionName.lowercased() {
         case "mov": .mov
         case "mp4": .mp4
@@ -241,7 +240,7 @@ public enum RemuxPipeline {
         case "wav": .wav
         case "aif", "aiff": .aiff
         default:
-            throw .unsupportedFormat(extensionName)
+            throw FFmpegError.unsupportedFormat(extensionName)
         }
     }
 

@@ -53,7 +53,7 @@ public enum AudioFilter: Sendable {
     case aresample(sampleRate: Int)
     case aformat(sampleFormat: AudioSampleFormat?, sampleRate: Int?, channels: Int?)
 
-    public static func parseChain(_ graph: String?) throws(FFmpegError) -> [AudioFilter] {
+    public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespaces).isEmpty else {
             return []
         }
@@ -69,12 +69,12 @@ public enum AudioFilter: Sendable {
                 filters.append(.anull)
             case "volume":
                 guard let factor = parseVolumeFactor(arg) else {
-                    throw .unsupportedFilter("volume=\(arg)")
+                    throw FFmpegError.unsupportedFilter("volume=\(arg)")
                 }
                 filters.append(.volume(factor))
             case "aresample":
                 guard let sr = Int(arg), sr > 0 else {
-                    throw .unsupportedFilter("aresample=\(arg)")
+                    throw FFmpegError.unsupportedFilter("aresample=\(arg)")
                 }
                 filters.append(.aresample(sampleRate: sr))
             case "aformat":
@@ -98,7 +98,7 @@ public enum AudioFilter: Sendable {
                 }
                 filters.append(.aformat(sampleFormat: fmt, sampleRate: sr, channels: ch))
             default:
-                throw .unsupportedFilter(item)
+                throw FFmpegError.unsupportedFilter(item)
             }
         }
         return filters
@@ -116,6 +116,7 @@ public enum AudioFilter: Sendable {
 }
 
 private struct PCMWriteScratch {
+    var scaled: [Float] = []
     var u8: [UInt8] = []
     var i16: [Int16] = []
     var i32: [Int32] = []
@@ -315,59 +316,25 @@ public enum AudioPipeline {
             }
 
             try readySample.withUnsafeSampleBuffer { sampleBuffer in
-                var blockBuffer: CMBlockBuffer?
-                var bufferListSize = 0
-                CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                    sampleBuffer,
-                    bufferListSizeNeededOut: &bufferListSize,
-                    bufferListOut: nil,
-                    bufferListSize: 0,
-                    blockBufferAllocator: nil,
-                    blockBufferMemoryAllocator: nil,
-                    flags: 0,
-                    blockBufferOut: nil
-                )
-                guard bufferListSize > 0 else { return }
+                try withAudioBufferList(of: sampleBuffer) { abl in
+                    guard let first = abl.first, let mData = first.mData else { return }
+                    let byteCount = Int(first.mDataByteSize)
+                    guard byteCount > 0 else { return }
 
-                let rawList = UnsafeMutableRawPointer.allocate(
-                    byteCount: bufferListSize,
-                    alignment: MemoryLayout<AudioBufferList>.alignment
-                )
-                defer { rawList.deallocate() }
-                let ablPtr = rawList.bindMemory(to: AudioBufferList.self, capacity: 1)
-
-                let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                    sampleBuffer,
-                    bufferListSizeNeededOut: nil,
-                    bufferListOut: ablPtr,
-                    bufferListSize: bufferListSize,
-                    blockBufferAllocator: nil,
-                    blockBufferMemoryAllocator: nil,
-                    flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-                    blockBufferOut: &blockBuffer
-                )
-                guard status == noErr else {
-                    throw FFmpegError.mediaFailure("Failed to extract audio samples (OSStatus \(status)).")
-                }
-
-                let abl = UnsafeMutableAudioBufferListPointer(ablPtr)
-                guard let first = abl.first, let mData = first.mData else { return }
-                let byteCount = Int(first.mDataByteSize)
-                guard byteCount > 0 else { return }
-
-                if !decodeAsFloat {
-                    try RawPixelPipeline.writeAll(UnsafeRawBufferPointer(start: mData, count: byteCount), to: outputFD)
-                } else {
-                    let sampleCount = byteCount / MemoryLayout<Float>.size
-                    let floatPtr = mData.assumingMemoryBound(to: Float.self)
-                    try writeConvertedFloatSamples(
-                        floatPtr: floatPtr,
-                        sampleCount: sampleCount,
-                        volumeGain: volumeGain,
-                        targetFormat: targetFormat,
-                        scratch: &scratch,
-                        outputFD: outputFD
-                    )
+                    if !decodeAsFloat {
+                        try RawPixelPipeline.writeAll(UnsafeRawBufferPointer(start: mData, count: byteCount), to: outputFD)
+                    } else {
+                        let sampleCount = byteCount / MemoryLayout<Float>.size
+                        let floatPtr = mData.assumingMemoryBound(to: Float.self)
+                        try writeConvertedFloatSamples(
+                            floatPtr: floatPtr,
+                            sampleCount: sampleCount,
+                            volumeGain: volumeGain,
+                            targetFormat: targetFormat,
+                            scratch: &scratch,
+                            outputFD: outputFD
+                        )
+                    }
                 }
             }
             framesEmitted += 1
@@ -486,6 +453,47 @@ public enum AudioPipeline {
         return true
     }
 
+    internal static func withAudioBufferList(
+        of sampleBuffer: CMSampleBuffer,
+        _ body: (UnsafeMutableAudioBufferListPointer) throws -> Void
+    ) throws {
+        var blockBuffer: CMBlockBuffer?
+        var bufferListSize = 0
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &bufferListSize,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
+        )
+        guard bufferListSize > 0 else { return }
+
+        let rawList = UnsafeMutableRawPointer.allocate(
+            byteCount: bufferListSize,
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawList.deallocate() }
+        let ablPtr = rawList.bindMemory(to: AudioBufferList.self, capacity: 1)
+
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: bufferListSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr else {
+            throw FFmpegError.mediaFailure("Failed to extract audio samples (OSStatus \(status)).")
+        }
+        try body(UnsafeMutableAudioBufferListPointer(ablPtr))
+    }
+
     private static func writeConvertedFloatSamples(
         floatPtr: UnsafePointer<Float>,
         sampleCount: Int,
@@ -494,66 +502,50 @@ public enum AudioPipeline {
         scratch: inout PCMWriteScratch,
         outputFD: FileDescriptor
     ) throws {
-        var gain = volumeGain
-        let scaled = [Float](unsafeUninitializedCapacity: sampleCount) { dest, count in
-            vDSP_vsmul(floatPtr, 1, &gain, dest.baseAddress!, 1, vDSP_Length(sampleCount))
-            count = sampleCount
-        }
+        scratch.scaled.resize(count: sampleCount, defaultValue: 0)
+        let inputSamples = UnsafeBufferPointer(start: floatPtr, count: sampleCount)
+        vDSP.multiply(volumeGain, inputSamples, result: &scratch.scaled)
 
         switch targetFormat {
         case .f32le:
-            try scaled.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            try RawPixelPipeline.writeAll(scratch.scaled.span.bytes, to: outputFD)
         case .f64le:
             scratch.f64.resize(count: sampleCount, defaultValue: 0)
-            scaled.withUnsafeBufferPointer { src in
-                vDSP_vspdp(src.baseAddress!, 1, &scratch.f64, 1, vDSP_Length(sampleCount))
-            }
-            try scratch.f64.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            vDSP.convertElements(of: scratch.scaled, to: &scratch.f64)
+            try RawPixelPipeline.writeAll(scratch.f64.span.bytes, to: outputFD)
         case .u8:
             scratch.u8.resize(count: sampleCount, defaultValue: 0)
             for i in 0..<sampleCount {
-                let clamped = min(max(scaled[i], -1.0), 1.0)
+                let clamped = min(max(scratch.scaled[i], -1.0), 1.0)
                 scratch.u8[i] = UInt8(clamped * 127.0 + 128.0)
             }
-            try scratch.u8.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            try RawPixelPipeline.writeAll(scratch.u8.span.bytes, to: outputFD)
         case .s16le, .s16be:
             scratch.i16.resize(count: sampleCount, defaultValue: 0)
             for i in 0..<sampleCount {
-                let clamped = min(max(scaled[i], -1.0), 1.0)
+                let clamped = min(max(scratch.scaled[i], -1.0), 1.0)
                 let val = Int16((clamped * 32767.0).rounded())
                 scratch.i16[i] = (targetFormat == .s16be) ? val.bigEndian : val.littleEndian
             }
-            try scratch.i16.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            try RawPixelPipeline.writeAll(scratch.i16.span.bytes, to: outputFD)
         case .s24le:
             scratch.u8.resize(count: sampleCount * 3, defaultValue: 0)
             for i in 0..<sampleCount {
-                let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
+                let clamped = min(max(Double(scratch.scaled[i]), -1.0), 1.0)
                 let v = Int32((clamped * 8_388_607.0).rounded())
                 let base = i * 3
                 scratch.u8[base] = UInt8(truncatingIfNeeded: v)
                 scratch.u8[base + 1] = UInt8(truncatingIfNeeded: v >> 8)
                 scratch.u8[base + 2] = UInt8(truncatingIfNeeded: v >> 16)
             }
-            try scratch.u8.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            try RawPixelPipeline.writeAll(scratch.u8.span.bytes, to: outputFD)
         case .s32le:
             scratch.i32.resize(count: sampleCount, defaultValue: 0)
             for i in 0..<sampleCount {
-                let clamped = min(max(Double(scaled[i]), -1.0), 1.0)
+                let clamped = min(max(Double(scratch.scaled[i]), -1.0), 1.0)
                 scratch.i32[i] = Int32((clamped * 2_147_483_647.0).rounded()).littleEndian
             }
-            try scratch.i32.withUnsafeBytes { raw in
-                try RawPixelPipeline.writeAll(raw, to: outputFD)
-            }
+            try RawPixelPipeline.writeAll(scratch.i32.span.bytes, to: outputFD)
         }
     }
 
@@ -571,7 +563,7 @@ public enum AudioPipeline {
         return selected.filter { $0.mediaType == .audio }
     }
 
-    public static func resolveAudioCodecID(name: String) throws(FFmpegError) -> AudioFormatID {
+    public static func resolveAudioCodecID(name: String) throws -> AudioFormatID {
         switch name.lowercased() {
         case "aac": kAudioFormatMPEG4AAC
         case "alac": kAudioFormatAppleLossless
@@ -580,7 +572,7 @@ public enum AudioPipeline {
         case "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_u8":
             kAudioFormatLinearPCM
         default:
-            throw .unsupportedCodec(name)
+            throw FFmpegError.unsupportedCodec(name)
         }
     }
 
@@ -589,7 +581,7 @@ public enum AudioPipeline {
         sampleRate: Int,
         channels: Int,
         bitrate: Int?
-    ) throws(FFmpegError) -> [String: any Sendable] {
+    ) throws -> [String: any Sendable] {
         let lower = codecName.lowercased()
         let formatID = try resolveAudioCodecID(name: lower)
 

@@ -308,7 +308,7 @@ public enum TranscodePipeline {
             let startTime = job.startTimeSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
             writer.startSession(atSourceTime: startTime)
 
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingDiscardingTaskGroup { group in
                 for config in configs {
                     group.addTask {
                         switch config {
@@ -365,8 +365,8 @@ public enum TranscodePipeline {
                             while let sample = try await provider.next() {
                                 if let maxFrames, count >= maxFrames { break }
                                 if abs(volumeGain - 1.0) > 1e-6 {
-                                    sample.withUnsafeSampleBuffer { cmBuf in
-                                        scaleAudioSampleBufferInPlace(cmBuf, gain: volumeGain)
+                                    try sample.withUnsafeSampleBuffer { cmBuf in
+                                        try scaleAudioSampleBufferInPlace(cmBuf, gain: volumeGain)
                                     }
                                 }
                                 try await receiver.append(sample)
@@ -376,7 +376,6 @@ public enum TranscodePipeline {
                         }
                     }
                 }
-                try await group.waitForAll()
             }
 
             await writer.finishWriting()
@@ -740,13 +739,12 @@ public enum TranscodePipeline {
             providers.append(ProviderBox(value: reader.outputProvider(for: output)))
         }
         try reader.start()
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        try await withThrowingDiscardingTaskGroup { group in
             for providerBox in providers {
                 group.addTask {
                     while let _ = try await providerBox.value.next() {}
                 }
             }
-            try await group.waitForAll()
         }
     }
 
@@ -807,41 +805,15 @@ public enum TranscodePipeline {
         }
     }
 
-    private static func scaleAudioSampleBufferInPlace(_ sampleBuffer: CMSampleBuffer, gain: Float) {
-        var blockBuffer: CMBlockBuffer?
-        var sizeNeeded = 0
-        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: &sizeNeeded,
-            bufferListOut: nil,
-            bufferListSize: 0,
-            blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil,
-            flags: 0,
-            blockBufferOut: nil
-        )
-        guard sizeNeeded > 0 else { return }
-        let mem = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { mem.deallocate() }
-        let ablPtr = mem.bindMemory(to: AudioBufferList.self, capacity: 1)
-        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: nil,
-            bufferListOut: ablPtr,
-            bufferListSize: sizeNeeded,
-            blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: &blockBuffer
-        )
-        guard status == noErr else { return }
-        let abl = UnsafeMutableAudioBufferListPointer(ablPtr)
-        var g = gain
-        for buf in abl {
-            guard let ptr = buf.mData else { continue }
-            let count = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
-            let floats = ptr.assumingMemoryBound(to: Float.self)
-            vDSP_vsmul(floats, 1, &g, floats, 1, vDSP_Length(count))
+    private static func scaleAudioSampleBufferInPlace(_ sampleBuffer: CMSampleBuffer, gain: Float) throws {
+        try AudioPipeline.withAudioBufferList(of: sampleBuffer) { abl in
+            var g = gain
+            for buf in abl {
+                guard let ptr = buf.mData else { continue }
+                let count = Int(buf.mDataByteSize) / MemoryLayout<Float>.size
+                let floats = ptr.assumingMemoryBound(to: Float.self)
+                vDSP_vsmul(floats, 1, &g, floats, 1, vDSP_Length(count))
+            }
         }
     }
 
