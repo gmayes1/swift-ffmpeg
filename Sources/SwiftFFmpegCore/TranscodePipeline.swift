@@ -149,6 +149,65 @@ public enum TranscodePipeline {
                         input.dimensions = try VideoDimensions(width: decoded.width, height: decoded.height)
                         input.pixelFormat = .bgra
                         input.frameRate = decoded.fps
+                    } else if [
+                        "w64", "sox", "ircam", "nist", "voc", "avr", "pvf", "ilbc", "amr", "amrnb", "amrwb",
+                        "ac3", "eac3", "mp1", "mp2",
+                    ].contains(effFmt)
+                        && input.format != "rawvideo" && input.format != "lavfi"
+                    {
+                        let rawData = try Data(contentsOf: URL(filePath: input.path))
+                        let decoded: V17RawESAndAudioContainers.DecodedAudio
+                        switch effFmt {
+                        case "w64": decoded = try V17RawESAndAudioContainers.decodeW64(rawData)
+                        case "sox": decoded = try V17RawESAndAudioContainers.decodeSoX(rawData)
+                        case "ircam": decoded = try V17RawESAndAudioContainers.decodeIRCAM(rawData)
+                        case "nist": decoded = try V17RawESAndAudioContainers.decodeNIST(rawData)
+                        case "voc": decoded = try V17RawESAndAudioContainers.decodeVOC(rawData)
+                        case "avr": decoded = try V17RawESAndAudioContainers.decodeAVR(rawData)
+                        case "pvf": decoded = try V17RawESAndAudioContainers.decodePVF(rawData)
+                        case "ilbc":
+                            let r = try V17AppleFrameworkCodecs.decodeILBCFile(rawData)
+                            let i16 = r.samples.map { Int16(clamping: Int((max(-1, min(1, $0)) * 32767).rounded())) }
+                            decoded = .init(samples: i16, sampleRate: r.sampleRate, channels: r.channels)
+                        case "amr", "amrnb", "amrwb":
+                            let r = try V17AppleFrameworkCodecs.decodeAMRFile(rawData)
+                            let i16 = r.samples.map { Int16(clamping: Int((max(-1, min(1, $0)) * 32767).rounded())) }
+                            decoded = .init(samples: i16, sampleRate: r.sampleRate, channels: r.channels)
+                        case "ac3", "eac3":
+                            let r = try V17RawESAndAudioContainers.decodeAC3OrEAC3(rawData)
+                            let i16 = r.samples.map { Int16(clamping: Int((max(-1, min(1, $0)) * 32767).rounded())) }
+                            decoded = .init(samples: i16, sampleRate: r.sampleRate, channels: r.channels)
+                        default:  // mp1, mp2
+                            let r = try V17AppleFrameworkCodecs.decodeMPEGAudioLayer1Or2(rawData)
+                            let i16 = r.samples.map { Int16(clamping: Int((max(-1, min(1, $0)) * 32767).rounded())) }
+                            decoded = .init(samples: i16, sampleRate: r.sampleRate, channels: r.channels)
+                        }
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-\(effFmt)-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let wavURL = dir.appending(component: "normalized.wav")
+                        try decoded.toWAVData().write(to: wavURL)
+                        input.path = wavURL.path(percentEncoded: false)
+                        input.format = nil
+                    } else if ["h264", "264", "hevc", "265", "h265"].contains(effFmt)
+                        && input.format != "rawvideo" && input.format != "lavfi"
+                    {
+                        let rawData = try Data(contentsOf: URL(filePath: input.path))
+                        let isHEVC = ["hevc", "265", "h265"].contains(effFmt)
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-es-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let movURL = dir.appending(component: "normalized.mov")
+                        try await V17RawESAndAudioContainers.demuxAnnexBToMOV(
+                            annexBData: rawData, outputMOV: movURL, isHEVC: isHEVC, fps: input.frameRate ?? 25.0)
+                        input.path = movURL.path(percentEncoded: false)
+                        input.format = nil
                     }
 
                     normalized.append(input)
@@ -412,8 +471,16 @@ public enum TranscodePipeline {
         }
 
         // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls / .ogg / .opus / .avi / .flv
-        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "opus", "avi", "flv"].contains(outExt) {
-            try await runStagedCustomContainer(job: job, outExt: outExt)
+        if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "oga", "ogv", "opus", "avi", "flv"].contains(outExt) {
+            let mappedExt = (outExt == "oga" || outExt == "ogv") ? "ogg" : outExt
+            try await runStagedCustomContainer(job: job, outExt: mappedExt)
+            return
+        }
+        // 4b. ISO BMFF brand aliases (f4v, ipod, ismv, psp -> MP4)
+        if ["f4v", "ipod", "ismv", "psp"].contains(outExt) {
+            var mp4Job = job
+            mp4Job.outputFormat = "mp4"
+            try await run(job: mp4Job)
             return
         }
 
@@ -450,6 +517,21 @@ public enum TranscodePipeline {
         }
         if outExt == "wv" || outExt == "wavpack" || job.audioCodec?.lowercased() == "wavpack" {
             try await runWavPackMuxer(job: job)
+            return
+        }
+        if ["w64", "sox", "ircam", "voc", "ilbc"].contains(outExt) || job.audioCodec?.lowercased() == "ilbc" {
+            let targetFmt = job.audioCodec?.lowercased() == "ilbc" ? "ilbc" : outExt
+            try await runV17AudioContainerMuxer(job: job, format: targetFmt)
+            return
+        }
+        if ["h264", "264", "hevc", "265", "h265"].contains(outExt) {
+            let isHEVC = ["hevc", "265", "h265"].contains(outExt)
+            try await runRawAnnexBMuxer(job: job, isHEVC: isHEVC)
+            return
+        }
+        if outExt == "data" {
+            let raw = try Data(contentsOf: URL(filePath: job.inputPath))
+            try await writeDataStaged(raw, to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
 
@@ -2470,6 +2552,72 @@ public enum TranscodePipeline {
             framesBGRA: framesBGRA
         )
         try await writeDataStaged(aviData, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runV17AudioContainerMuxer(job: TranscodeJob, format: String) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+        guard let input = normJob.inputs.first else {
+            throw FFmpegError.invalidArguments("Missing input for \(format) muxer")
+        }
+        let targetRate = (format == "ilbc") ? 8_000 : (normJob.sampleRate ?? 44_100)
+        let targetChannels = (format == "ilbc") ? 1 : max(1, normJob.channels ?? 1)
+        var samples = try await AudioPipeline.decodeInputToFloatSamples(
+            input: input, sampleRate: targetRate, channels: targetChannels)
+        let filters = try AudioFilter.parseChain(normJob.audioFilterGraph)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+        if !dsp.isIdentity {
+            dsp.process(&samples)
+            samples.append(contentsOf: dsp.flush())
+        }
+        let encoded: Data
+        if format == "ilbc" {
+            encoded = try V17AppleFrameworkCodecs.encodeILBCFile(samples: samples, modeMs: 20)
+        } else {
+            let pcm16 = samples.map { Int16(clamping: Int((max(-1.0, min(1.0, $0)) * 32767.0).rounded())) }
+            switch format {
+            case "w64":
+                encoded = V17RawESAndAudioContainers.encodeW64(
+                    samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+            case "sox":
+                encoded = V17RawESAndAudioContainers.encodeSoX(
+                    samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+            case "ircam":
+                encoded = V17RawESAndAudioContainers.encodeIRCAM(
+                    samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+            default:  // voc
+                encoded = V17RawESAndAudioContainers.encodeVOC(
+                    samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+            }
+        }
+        try await writeDataStaged(encoded, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runRawAnnexBMuxer(job: TranscodeJob, isHEVC: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-annexb-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let tempMP4 = dir.appending(component: "staged.mp4")
+        var stageJob = job
+        stageJob.outputPath = tempMP4.path(percentEncoded: false)
+        stageJob.outputFormat = "mp4"
+        stageJob.disableAudio = true
+        if stageJob.videoCodec == nil || stageJob.videoCodec == "copy" {
+            let inExt = URL(filePath: job.inputPath).pathExtension.lowercased()
+            if !["mp4", "mov", "m4v"].contains(inExt) {
+                stageJob.videoCodec = isHEVC ? "hevc" : "h264"
+            }
+        }
+        stageJob.overwriteExisting = true
+        try await run(job: stageJob)
+
+        let outURL = URL(filePath: job.outputPath)
+        try await V17RawESAndAudioContainers.muxRawAnnexBFromAsset(
+            inputURL: tempMP4, outputURL: outURL, isHEVC: isHEVC, overwrite: job.overwriteExisting ?? false)
     }
 
     private static func exportRawVideoToImage(job: TranscodeJob, formatExtension: String) async throws {

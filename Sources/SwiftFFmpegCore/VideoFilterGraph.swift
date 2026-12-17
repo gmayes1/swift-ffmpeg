@@ -254,6 +254,14 @@ public enum VideoFilter: Sendable {
     case realtime
     case pixdesctest
     case buffersink
+    // v1.7 Remaining Native Filters
+    case sendcmd(intervals: [V17RemainingFilters.SendCmdInterval])
+    case fieldhint(entries: [V17RemainingFilters.FieldHintEntry], mode: V17RemainingFilters.FieldHintMode)
+    case fsync(table: V17RemainingFilters.FSyncTable?)
+    case qp(expr: FilterExpr?)
+    case ccrepack
+    case codecview(options: V17RemainingFilters.CodecViewOptions)
+    case nnedi(options: V17RemainingFilters.NNEDIOptions, weights: V17RemainingFilters.NNEDIWeights?)
 
     public static func parseChain(_ graph: String?) throws -> [VideoFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1418,6 +1426,75 @@ public enum VideoFilter: Sendable {
             case "pixdesctest": result.append(.pixdesctest)
             case "buffersink": result.append(.buffersink)
 
+            // v1.7 Remaining Native Filters
+            case "sendcmd":
+                var script = kv["commands"] ?? kv["c"] ?? positional.first ?? ""
+                if let filePath = kv["filename"] ?? kv["f"], !filePath.isEmpty {
+                    script = try String(contentsOfFile: filePath, encoding: .utf8)
+                }
+                let intervals = script.isEmpty ? [] : try V17RemainingFilters.parseSendCmdScript(script)
+                result.append(.sendcmd(intervals: intervals))
+
+            case "fieldhint":
+                let modeRaw = (kv["mode"] ?? "absolute").lowercased()
+                let mode: V17RemainingFilters.FieldHintMode =
+                    switch modeRaw {
+                    case "1", "relative": .relative
+                    case "2", "pattern": .pattern
+                    default: .absolute
+                    }
+                var entries: [V17RemainingFilters.FieldHintEntry] = []
+                if let hintPath = kv["hint"] ?? positional.first, !hintPath.isEmpty,
+                    let text = try? String(contentsOfFile: hintPath, encoding: .utf8)
+                {
+                    entries = V17RemainingFilters.parseFieldHintFile(text)
+                }
+                result.append(.fieldhint(entries: entries, mode: mode))
+
+            case "fsync":
+                var table: V17RemainingFilters.FSyncTable?
+                if let path = kv["file"] ?? kv["f"] ?? positional.first, !path.isEmpty,
+                    let text = try? String(contentsOfFile: path, encoding: .utf8)
+                {
+                    table = try V17RemainingFilters.parseFSyncFile(text)
+                }
+                result.append(.fsync(table: table))
+
+            case "qp":
+                let exprStr = kv["qp"] ?? positional.first
+                let expr = try exprStr.flatMap { $0.isEmpty ? nil : try FilterExpr.parse($0) }
+                result.append(.qp(expr: expr))
+
+            case "ccrepack":
+                result.append(.ccrepack)
+
+            case "codecview":
+                let mvStr = kv["mv"] ?? kv["mv_type"] ?? kv["mvt"]
+                let showQP = (kv["qp"]?.lowercased() == "true" || kv["qp"] == "1")
+                let showBlock = (kv["block"]?.lowercased() == "true" || kv["block"] == "1")
+                let showMV = (mvStr != nil && mvStr != "0") || (!showQP && !showBlock)
+                result.append(
+                    .codecview(
+                        options: V17RemainingFilters.CodecViewOptions(
+                            showMV: showMV, showQP: showQP, showBlock: showBlock)))
+
+            case "nnedi":
+                let weightsPath = kv["weights"]
+                let loadedWeights: V17RemainingFilters.NNEDIWeights? =
+                    if let wp = weightsPath, FileManager.default.fileExists(atPath: wp) {
+                        try? V17RemainingFilters.NNEDIWeights.load(path: wp)
+                    } else {
+                        nil
+                    }
+                let fieldRaw = (kv["field"] ?? "a").lowercased()
+                let useBottom = (fieldRaw == "b" || fieldRaw == "bf" || fieldRaw == "1" || fieldRaw == "3")
+                let planes = Int(kv["planes"] ?? "7") ?? 7
+                let qualRaw = (kv["qual"] ?? "fast").lowercased()
+                let qual = (qualRaw == "slow" || qualRaw == "2") ? 2 : 1
+                let opts = V17RemainingFilters.NNEDIOptions(
+                    weightsPath: weightsPath, useBottomField: useBottom, planes: planes, qual: qual)
+                result.append(.nnedi(options: opts, weights: loadedWeights))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -1739,6 +1816,28 @@ public struct VideoFilterProcessor: Sendable {
         case "pcx", "pcx_pipe":
             let pixels = Self.extractPackedRGBA(from: bgraBuffer)
             return ImageDecoders.encodePCX(width: bgraBuffer.width, height: bgraBuffer.height, rgba: pixels)
+        case "ras", "sun", "sunrast", "sunrast_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return V17AppleFrameworkCodecs.encodeSunRaster(
+                rgba: pixels, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "xwd", "xwd_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return V17AppleFrameworkCodecs.encodeXWD(
+                rgba: pixels, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "dpx", "dpx_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return V17AppleFrameworkCodecs.encodeDPX(
+                rgba: pixels, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "pgmyuv", "pgmyuv_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return try V17AppleFrameworkCodecs.encodePGMYUV(
+                rgba: pixels, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "apng":
+            return try V17AppleFrameworkCodecs.encodeAPNG(framesBGRA: [bgraBuffer], fps: 25.0)
+        case "jp2", "j2k", "jpeg2000", "j2k_pipe", "exr", "exr_pipe", "dds", "dds_pipe", "astc", "ico":
+            if let uti = V17AppleFrameworkCodecs.utiForImageExtension(extLower) {
+                return try V17AppleFrameworkCodecs.encodeWithImageIO(bgra: bgraBuffer, typeIdentifier: uti)
+            }
         default:
             break
         }
@@ -4297,6 +4396,38 @@ public struct VideoFilterProcessor: Sendable {
             .setfield, .setparams, .setrange, .settb, .noformat, .perms, .metadata, .sidedata, .addroi, .cue,
             .realtime, .pixdesctest, .buffersink:
             return input
+
+        // v1.7 Remaining Native Filters
+        case .sendcmd(let intervals):
+            let scheduler = V17RemainingFilters.SendCmdScheduler(intervals: intervals)
+            for cmd in scheduler.evaluate(at: timeSeconds) {
+                DiagnosticContext.current.emit(
+                    .info,
+                    "[sendcmd] t:\(String(format: "%.3f", timeSeconds)) \(cmd.target) \(cmd.command) \(cmd.argument)")
+            }
+            return input
+
+        case .fieldhint(let entries, let mode):
+            return V17RemainingFilters.applyFieldHint(
+                input, entries: entries, mode: mode, frameIndex: frameIndex,
+                state: temporalState, stageIndex: stageIndex)
+
+        case .fsync(let table):
+            return V17RemainingFilters.applyFSync(
+                input, table: table, frameIndex: frameIndex, timeSeconds: timeSeconds)
+
+        case .qp(let expr):
+            return V17RemainingFilters.applyQP(input, expr: expr, frameIndex: frameIndex)
+
+        case .ccrepack:
+            return input
+
+        case .codecview(let options):
+            return V17RemainingFilters.applyCodecView(
+                input, options: options, state: temporalState, stageIndex: stageIndex)
+
+        case .nnedi(let options, let weights):
+            return V17RemainingFilters.applyNNEDI(input, options: options, loadedWeights: weights)
         }
     }
 

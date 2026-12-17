@@ -61,7 +61,7 @@ struct CapabilitiesAuditAndWiringTests {
 
     @Test("Capabilities codecs and protocols only advertise verified implementations")
     func capabilitiesCodecsAndProtocolsAudit() {
-        let parserOnlyCodecs: Set<String> = ["mp2", "dts", "theora", "truehd", "vorbis", "vp8", "vp9"]
+        let parserOnlyCodecs: Set<String> = ["dts", "theora", "truehd", "vorbis", "vp8", "vp9"]
         for codec in Capabilities.codecs {
             #expect(
                 !parserOnlyCodecs.contains(codec.name),

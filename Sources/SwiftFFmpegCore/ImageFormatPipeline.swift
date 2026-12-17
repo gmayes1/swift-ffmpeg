@@ -164,6 +164,13 @@ public enum ImageFormatPipeline {
         "png", "jpg", "jpeg", "tiff", "tif", "heic", "bmp", "gif", "webp",
         "ppm", "pgm", "pam", "pbm", "qoi", "tga", "targa", "ff", "farbfeld", "pfm",
         "hdr", "phm", "xbm", "wbmp", "alias_pix", "pix", "sgi", "rgb", "pcx", "image2",
+        "jp2", "j2k", "jpeg2000", "exr", "apng", "jxl", "jpegxl", "psd", "dds", "astc",
+        "ico", "pict", "pct", "qdraw", "ras", "sun", "sunrast", "xwd", "xpm", "dpx", "pgmyuv",
+        "bmp_pipe", "gif_pipe", "jpeg_pipe", "png_pipe", "tiff_pipe", "webp_pipe",
+        "ppm_pipe", "pgm_pipe", "pam_pipe", "pgmyuv_pipe", "pbm_pipe", "pfm_pipe", "phm_pipe",
+        "qoi_pipe", "hdr_pipe", "sgi_pipe", "pcx_pipe", "xbm_pipe", "wbmp_pipe",
+        "j2k_pipe", "exr_pipe", "jpegxl_pipe", "psd_pipe", "dds_pipe", "qdraw_pipe", "rw2_pipe",
+        "sunrast_pipe", "xwd_pipe", "xpm_pipe", "dpx_pipe",
     ]
 
     public static func decodeImageFramesBGRA(url: URL) throws -> [vImage.PixelBuffer<
@@ -284,6 +291,16 @@ public enum ImageFormatPipeline {
             return try ImageDecoders.decodeSGI(try Data(contentsOf: url))
         case "pcx":
             return try ImageDecoders.decodePCX(try Data(contentsOf: url))
+        case "ras", "sun", "sunrast":
+            return try V17AppleFrameworkCodecs.decodeSunRaster(try Data(contentsOf: url))
+        case "xwd":
+            return try V17AppleFrameworkCodecs.decodeXWD(try Data(contentsOf: url))
+        case "xpm":
+            return try V17AppleFrameworkCodecs.decodeXPM(try Data(contentsOf: url))
+        case "dpx":
+            return try V17AppleFrameworkCodecs.decodeDPX(try Data(contentsOf: url))
+        case "pgmyuv":
+            return try V17AppleFrameworkCodecs.decodePGMYUV(try Data(contentsOf: url))
         default:
             return nil
         }
@@ -369,8 +386,14 @@ public enum ImageFormatPipeline {
             throw FFmpegError.inputNotFound(job.inputPath)
         }
         var allFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+        let forcedPipeFmt = job.inputFormat?.lowercased()
         for url in inputURLs {
-            allFrames.append(contentsOf: try decodeImageFramesBGRA(url: url))
+            if let pf = forcedPipeFmt, V17AppleFrameworkCodecs.pipeFormatNames.contains(pf) {
+                let raw = try Data(contentsOf: url)
+                allFrames.append(contentsOf: try V17AppleFrameworkCodecs.decodePipeFramesBGRA(data: raw, format: pf))
+            } else {
+                allFrames.append(contentsOf: try decodeImageFramesBGRA(url: url))
+            }
             if let maxF = job.maxVideoFrames, allFrames.count >= maxF {
                 allFrames = Array(allFrames.prefix(maxF))
                 break
@@ -393,6 +416,14 @@ public enum ImageFormatPipeline {
                     processor.processBuffer(allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
                 }
                 let data = try encodeAnimatedGIF(framesBGRA: processed, fps: fps)
+                try await writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+            if outExt == "apng" && !job.outputPath.contains("%") {
+                let processed = (0..<limit).map { idx in
+                    processor.processBuffer(allFrames[idx], timeSeconds: Double(idx) / fps, frameIndex: idx)
+                }
+                let data = try V17AppleFrameworkCodecs.encodeAPNG(framesBGRA: processed, fps: fps)
                 try await writeOutputData(data, to: job.outputPath, overwrite: job.overwriteExisting)
                 return
             }

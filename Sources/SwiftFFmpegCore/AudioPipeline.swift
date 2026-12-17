@@ -37,6 +37,7 @@ public enum AudioSampleFormat: String, Sendable {
     case dfpwm
     case g726
     case g722
+    case vidc
 
     public init?(ffmpegFormat: String) {
         switch ffmpegFormat.lowercased() {
@@ -70,6 +71,7 @@ public enum AudioSampleFormat: String, Sendable {
         case "dfpwm": self = .dfpwm
         case "adpcm_g726", "g726": self = .g726
         case "adpcm_g722", "g722": self = .g722
+        case "vidc", "pcm_vidc": self = .vidc
         default: return nil
         }
     }
@@ -78,7 +80,7 @@ public enum AudioSampleFormat: String, Sendable {
         switch self {
         case .dfpwm: 1
         case .imaAdpcm, .msAdpcm, .yamahaAdpcm, .g726, .g722: 4
-        case .u8, .s8, .mulaw, .alaw, .roqDpcm: 8
+        case .u8, .s8, .mulaw, .alaw, .roqDpcm, .vidc: 8
         case .s16le, .s16be, .u16le, .u16be, .f16le: 16
         case .s24le, .s24be, .u24le, .u24be, .f24le, .s24daud: 24
         case .s32le, .s32be, .u32le, .u32be, .f32le, .f32be: 32
@@ -1183,6 +1185,12 @@ public enum AudioPipeline {
             }
             let encoded = G722Codec.encode(pcm16)
             try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .vidc:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = V17AppleFrameworkCodecs.encodePCMVIDC(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
         }
     }
 
@@ -1289,6 +1297,8 @@ public enum AudioPipeline {
             return V13CodecsAndFormats.decodeADPCMG726FourBit(data).map { Float($0) / 32768.0 }
         case .g722:
             return G722Codec.decode(data).map { Float($0) / 32768.0 }
+        case .vidc:
+            return V17AppleFrameworkCodecs.decodePCMVIDC(data).map { Float($0) / 32768.0 }
         }
     }
 

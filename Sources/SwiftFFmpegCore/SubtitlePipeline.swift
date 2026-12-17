@@ -38,6 +38,34 @@ public enum SubtitleDocument {
             return UniversalContainersAndSubtitles.parseMPL2(content).map { cue in
                 SubtitleCue(startSeconds: cue.startSec, endSeconds: cue.endSec, text: cue.text)
             }
+        case "aqt", "aqtitle":
+            return V17SubtitleFormats.parseAQTitle(content)
+        case "jss", "jacosub":
+            return V17SubtitleFormats.parseJACOsub(content)
+        case "mpsub":
+            return V17SubtitleFormats.parseMPSub(content)
+        case "pjs":
+            return V17SubtitleFormats.parsePJS(content)
+        case "rt", "realtext":
+            return V17SubtitleFormats.parseRealText(content)
+        case "smi", "sami":
+            return V17SubtitleFormats.parseSAMI(content)
+        case "stl":
+            return V17SubtitleFormats.parseSTL(content)
+        case "subviewer":
+            return V17SubtitleFormats.parseSubViewer(content)
+        case "subviewer1":
+            return V17SubtitleFormats.parseSubViewer1(content)
+        case "tedcaptions":
+            return V17SubtitleFormats.parseTEDCaptions(content)
+        case "vplayer":
+            return V17SubtitleFormats.parseVPlayer(content)
+        case "txt", "text":
+            return V17SubtitleFormats.parsePlainText(content)
+        case "scc":
+            return V17SubtitleFormats.parseSCC(content)
+        case "mcc":
+            return V17SubtitleFormats.parseMCC(content)
         default: return parseSRTOrVTT(content)
         }
     }
@@ -95,7 +123,19 @@ public enum SubtitleDocument {
             }
             return V09Formats.serializeMicroDVD(md)
 
-        default:  // srt
+        case "jss", "jacosub":
+            return V17SubtitleFormats.serializeJACOsub(cues)
+
+        case "txt", "text":
+            return V17SubtitleFormats.serializePlainText(cues)
+
+        case "scc":
+            return V17SubtitleFormats.serializeSCC(cues)
+
+        case "mcc":
+            return V17SubtitleFormats.serializeMCC(cues)
+
+        default:  // srt / subrip
             var out: [String] = []
             for (idx, cue) in cues.enumerated() {
                 out.append("\(idx + 1)")
@@ -178,7 +218,10 @@ public enum SubtitleDocument {
 
 public enum SubtitlePipeline {
     public static let subtitleExtensions: Set<String> = [
-        "srt", "vtt", "webvtt", "ass", "ssa", "lrc", "ttml", "sbv", "microdvd", "mpl2",
+        "srt", "subrip", "vtt", "webvtt", "ass", "ssa", "lrc", "ttml", "sbv", "microdvd", "mpl2",
+        "aqt", "aqtitle", "jss", "jacosub", "mpsub", "pjs", "rt", "realtext",
+        "smi", "sami", "stl", "subviewer", "subviewer1", "tedcaptions", "vplayer",
+        "txt", "text", "scc", "mcc",
     ]
 
     public static func run(job: TranscodeJob) async throws {
@@ -188,7 +231,15 @@ public enum SubtitlePipeline {
 
         let cues: [SubtitleCue]
         if subtitleExtensions.contains(inExt) {
-            cues = try SubtitleDocument.parse(url: inURL)
+            if job.inputFormat != nil && inURL.pathExtension.lowercased() != inExt {
+                let content = try String(contentsOf: inURL, encoding: .utf8)
+                let tmpURL = FileManager.default.temporaryDirectory.appending(component: "sub.\(inExt)")
+                try Data(content.utf8).write(to: tmpURL)
+                defer { try? FileManager.default.removeItem(at: tmpURL) }
+                cues = try SubtitleDocument.parse(url: tmpURL)
+            } else {
+                cues = try SubtitleDocument.parse(url: inURL)
+            }
         } else {
             cues = try await extractSubtitlesFromContainer(url: inURL)
         }

@@ -115,6 +115,9 @@ public enum AudioFilter: Sendable {
     case arealtime
     case asidedata
     case abuffersink
+    // v1.7 Remaining Native Audio Filters
+    case asendcmd(intervals: [V17RemainingFilters.SendCmdInterval])
+    case arnndn(model: V17RemainingFilters.RNNoiseModel?, mix: Float)
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -706,6 +709,26 @@ public enum AudioFilter: Sendable {
             case "asidedata": filters.append(.asidedata)
             case "abuffersink": filters.append(.abuffersink)
 
+            // v1.7 Remaining Native Audio Filters
+            case "asendcmd":
+                var script = kv["commands"] ?? kv["c"] ?? positional.first ?? ""
+                if let filePath = kv["filename"] ?? kv["f"], !filePath.isEmpty {
+                    script = try String(contentsOfFile: filePath, encoding: .utf8)
+                }
+                let intervals = script.isEmpty ? [] : try V17RemainingFilters.parseSendCmdScript(script)
+                filters.append(.asendcmd(intervals: intervals))
+
+            case "arnndn":
+                var model: V17RemainingFilters.RNNoiseModel?
+                if let modelPath = kv["model"] ?? kv["m"] ?? positional.first, !modelPath.isEmpty,
+                    FileManager.default.fileExists(atPath: modelPath)
+                {
+                    let text = try String(contentsOfFile: modelPath, encoding: .utf8)
+                    model = try V17RemainingFilters.RNNoiseModel.parse(contents: text)
+                }
+                let mix = Float(max(-1.0, min(1.0, Double(kv["mix"] ?? "1.0") ?? 1.0)))
+                filters.append(.arnndn(model: model, mix: mix))
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -818,6 +841,8 @@ public final class AudioDSPProcessor {
         case aiir(bCoeffs: [Double], aCoeffs: [Double])
         case anequalizer(bands: [(freqHz: Double, widthHz: Double, gainDB: Double)])
         case abench
+        case asendcmd(scheduler: V17RemainingFilters.SendCmdScheduler)
+        case arnndn(state: V17RemainingFilters.ARNNDNState)
         case passthrough
     }
 
@@ -1093,6 +1118,10 @@ public final class AudioDSPProcessor {
                 stages.append(.abench)
             case .ametadata, .aperms, .acue, .arealtime, .asidedata, .abuffersink:
                 stages.append(.passthrough)
+            case .asendcmd(let intervals):
+                stages.append(.asendcmd(scheduler: V17RemainingFilters.SendCmdScheduler(intervals: intervals)))
+            case .arnndn(let model, let mix):
+                stages.append(.arnndn(state: V17RemainingFilters.ARNNDNState(model: model, mix: mix)))
             case .chorus(let d, let sp):
                 let maxD = max(16, Int(0.03 * Double(sampleRate))) * channels
                 stages.append(
@@ -1979,6 +2008,16 @@ public final class AudioDSPProcessor {
             case .abench:
                 DiagnosticContext.current.emit(
                     .info, "[abench] samples:\(samples.count) sr:\(Int(sampleRate)) ch:\(channels)")
+
+            case .asendcmd(let scheduler):
+                let t = Double(processedFrames) / sampleRate
+                for cmd in scheduler.evaluate(at: t) {
+                    DiagnosticContext.current.emit(
+                        .info, "[asendcmd] t:\(String(format: "%.3f", t)) \(cmd.target) \(cmd.command) \(cmd.argument)")
+                }
+
+            case .arnndn(let state):
+                V17RemainingFilters.applyARNNDN(&samples, channels: channels, state: state)
 
             case .passthrough:
                 break

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.6.0"
+    public static let version = "1.7.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -180,6 +180,73 @@ public enum Capabilities {
         .init(name: "wv", description: "raw WavPack", canDemux: true, canMux: true),
         .init(name: "xbm_pipe", description: "piped xbm sequence", canDemux: true, canMux: true),
         .init(name: "yuv4mpegpipe", description: "YUV4MPEG pipe", canDemux: true, canMux: true),
+        // v1.7 Apple-framework image/pipe formats, text subtitles, raw ES & simple audio containers
+        .init(name: "ac3", description: "raw AC-3", canDemux: true, canMux: false),
+        .init(name: "adts", description: "ADTS AAC (Advanced Audio Coding)", canDemux: true, canMux: true),
+        .init(name: "amr", description: "3GPP AMR", canDemux: true, canMux: false),
+        .init(name: "amrnb", description: "raw AMR-NB", canDemux: true, canMux: false),
+        .init(name: "amrwb", description: "raw AMR-WB", canDemux: true, canMux: false),
+        .init(name: "apng", description: "Animated Portable Network Graphics", canDemux: true, canMux: true),
+        .init(name: "aqtitle", description: "AQTitle subtitles", canDemux: true, canMux: false),
+        .init(name: "astc", description: "ASTC (Adaptive Scalable Texture Compression)", canDemux: true, canMux: true),
+        .init(name: "av1", description: "AV1 Annex B", canDemux: true, canMux: false),
+        .init(name: "avr", description: "AVR (Audio Visual Research)", canDemux: true, canMux: false),
+        .init(name: "bmp_pipe", description: "piped bmp sequence", canDemux: true, canMux: false),
+        .init(name: "data", description: "raw data", canDemux: true, canMux: true),
+        .init(name: "dds_pipe", description: "piped dds sequence", canDemux: true, canMux: false),
+        .init(name: "dpx_pipe", description: "piped dpx sequence", canDemux: true, canMux: false),
+        .init(name: "eac3", description: "raw E-AC-3", canDemux: true, canMux: false),
+        .init(name: "exr_pipe", description: "piped exr sequence", canDemux: true, canMux: false),
+        .init(name: "f4v", description: "F4V Adobe Flash Video", canDemux: false, canMux: true),
+        .init(name: "g726", description: "raw big-endian G.726", canDemux: true, canMux: true),
+        .init(name: "gif_pipe", description: "piped gif sequence", canDemux: true, canMux: false),
+        .init(name: "h264", description: "raw H.264 video", canDemux: true, canMux: true),
+        .init(name: "hevc", description: "raw HEVC video", canDemux: true, canMux: true),
+        .init(name: "ico", description: "Microsoft Windows ICO", canDemux: true, canMux: true),
+        .init(name: "ilbc", description: "iLBC storage", canDemux: true, canMux: true),
+        .init(name: "ipod", description: "iPod H.264 MP4 (MPEG-4 Part 14)", canDemux: false, canMux: true),
+        .init(name: "ircam", description: "Berkeley/IRCAM/CARL Sound Format", canDemux: true, canMux: true),
+        .init(name: "ismv", description: "ISMV/ISMA (Smooth Streaming)", canDemux: false, canMux: true),
+        .init(name: "j2k_pipe", description: "piped j2k sequence", canDemux: true, canMux: false),
+        .init(name: "jacosub", description: "JACOsub subtitle format", canDemux: true, canMux: true),
+        .init(name: "jpeg_pipe", description: "piped jpeg sequence", canDemux: true, canMux: false),
+        .init(name: "jpegxl_pipe", description: "piped jpegxl sequence", canDemux: true, canMux: false),
+        .init(name: "mcc", description: "MacCaption", canDemux: true, canMux: true),
+        .init(name: "mjpeg", description: "raw MJPEG video", canDemux: true, canMux: true),
+        .init(name: "mpjpeg", description: "MIME multipart JPEG", canDemux: true, canMux: true),
+        .init(name: "mpsub", description: "MPlayer subtitles", canDemux: true, canMux: false),
+        .init(name: "nist", description: "NIST SPHERE", canDemux: true, canMux: false),
+        .init(name: "obu", description: "AV1 low overhead OBU", canDemux: true, canMux: true),
+        .init(name: "oga", description: "Ogg Audio", canDemux: false, canMux: true),
+        .init(name: "ogv", description: "Ogg Video", canDemux: false, canMux: true),
+        .init(name: "pam_pipe", description: "piped pam sequence", canDemux: true, canMux: false),
+        .init(name: "pgm_pipe", description: "piped pgm sequence", canDemux: true, canMux: false),
+        .init(name: "pgmyuv_pipe", description: "piped pgmyuv sequence", canDemux: true, canMux: false),
+        .init(name: "pjs", description: "PJS (Phoenix Japanimation Society) subtitles", canDemux: true, canMux: false),
+        .init(name: "png_pipe", description: "piped png sequence", canDemux: true, canMux: false),
+        .init(name: "ppm_pipe", description: "piped ppm sequence", canDemux: true, canMux: false),
+        .init(name: "psd_pipe", description: "piped psd sequence", canDemux: true, canMux: false),
+        .init(name: "psp", description: "PSP MP4 (MPEG-4 Part 14)", canDemux: false, canMux: true),
+        .init(name: "pvf", description: "PVF (Portable Voice Format)", canDemux: true, canMux: false),
+        .init(name: "qdraw_pipe", description: "piped qdraw sequence", canDemux: true, canMux: false),
+        .init(name: "realtext", description: "RealText subtitle format", canDemux: true, canMux: false),
+        .init(name: "rw2_pipe", description: "piped rw2 sequence", canDemux: true, canMux: false),
+        .init(name: "sami", description: "SAMI subtitle format", canDemux: true, canMux: false),
+        .init(name: "scc", description: "Scenarist Closed Captions", canDemux: true, canMux: true),
+        .init(name: "sox", description: "SoX (Sound eXchange) native", canDemux: true, canMux: true),
+        .init(name: "stl", description: "Spruce subtitle format", canDemux: true, canMux: false),
+        .init(name: "subviewer", description: "SubViewer subtitle format", canDemux: true, canMux: false),
+        .init(name: "subviewer1", description: "SubViewer v1 subtitle format", canDemux: true, canMux: false),
+        .init(name: "sunrast_pipe", description: "piped sunrast sequence", canDemux: true, canMux: false),
+        .init(name: "tedcaptions", description: "TED Talks captions", canDemux: true, canMux: false),
+        .init(name: "tiff_pipe", description: "piped tiff sequence", canDemux: true, canMux: false),
+        .init(name: "vidc", description: "PCM Archimedes VIDC", canDemux: true, canMux: true),
+        .init(name: "voc", description: "Creative Voice", canDemux: true, canMux: true),
+        .init(name: "vplayer", description: "VPlayer subtitles", canDemux: true, canMux: false),
+        .init(name: "w64", description: "Sony Wave64", canDemux: true, canMux: true),
+        .init(name: "webp_pipe", description: "piped webp sequence", canDemux: true, canMux: false),
+        .init(name: "xpm_pipe", description: "piped xpm sequence", canDemux: true, canMux: false),
+        .init(name: "xwd_pipe", description: "piped xwd sequence", canDemux: true, canMux: false),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -421,8 +488,8 @@ public enum Capabilities {
             name: "xbm", description: "XBM (X BitMap) image (pure Swift)", kind: "V",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "adpcm_ima_qt", description: "ADPCM IMA QuickTime (pure Swift)", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "adpcm_ima_qt", description: "ADPCM IMA QuickTime (AudioToolbox + pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
             name: "derf_dpcm", description: "DPCM Xilam DERF (pure Swift)", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
@@ -467,6 +534,130 @@ public enum Capabilities {
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "pcx", description: "PC Paintbrush PCX image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        // v1.7 Apple ImageIO, AudioToolbox, pure-Swift image, planar/broadcast PCM & text subtitle codecs
+        .init(
+            name: "amr_nb", description: "AMR-NB (Adaptive Multi-Rate NarrowBand) via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "amr_wb", description: "AMR-WB (Adaptive Multi-Rate WideBand) via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "apng", description: "APNG (Animated Portable Network Graphics) via ImageIO", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
+        .init(
+            name: "astc", description: "ASTC (Adaptive Scalable Texture Compression) via ImageIO", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: false),
+        .init(
+            name: "dds", description: "DirectDraw Surface image via ImageIO", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: true),
+        .init(
+            name: "dpx", description: "DPX (SMPTE 268M Digital Picture Exchange, pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "eia_608", description: "EIA-608 closed captions (pure Swift)", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "exr", description: "OpenEXR image via ImageIO", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: true),
+        .init(
+            name: "gsm_ms", description: "GSM Microsoft variant via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "ilbc", description: "iLBC (Internet Low Bitrate Codec) via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "jacosub", description: "JACOsub subtitle (pure Swift)", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "jpeg2000", description: "JPEG 2000 image via ImageIO", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: true),
+        .init(
+            name: "jpegxl", description: "JPEG XL image via ImageIO", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: true, isLossless: true),
+        .init(
+            name: "microdvd", description: "MicroDVD subtitle (pure Swift)", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "mp1", description: "MP1 (MPEG audio layer 1) via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "mp2", description: "MP2 (MPEG audio layer 2) via AudioToolbox", kind: "A",
+            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+        .init(
+            name: "mpl2", description: "MPL2 subtitle (pure Swift)", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_bluray", description: "PCM signed 16|24-bit big-endian for Blu-ray media", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_dvd", description: "PCM signed 16-bit big-endian for DVD-Video media", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_s8_planar", description: "PCM signed 8-bit planar (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_s16le_planar", description: "PCM signed 16-bit little-endian planar (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_s24le_planar", description: "PCM signed 24-bit little-endian planar (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_s32le_planar", description: "PCM signed 32-bit little-endian planar (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pcm_vidc", description: "PCM Archimedes VIDC (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: true, isLossless: false),
+        .init(
+            name: "pgmyuv", description: "PGMYUV (Portable GrayMap YUV) image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "pjs", description: "PJS (Phoenix Japanimation Society) subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "psd", description: "Photoshop PSD file via ImageIO", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "qdraw", description: "Apple QuickDraw image via ImageIO", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "realtext", description: "RealText subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "sami", description: "SAMI subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "ssa", description: "SSA (SubStation Alpha) subtitle", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "stl", description: "Spruce subtitle format", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "subrip", description: "SubRip subtitle", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "subviewer", description: "SubViewer subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "subviewer1", description: "SubViewer v1 subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "sunrast", description: "Sun Rasterfile image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "text", description: "raw UTF-8 text subtitle", kind: "S",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "ttml", description: "Timed Text Markup Language subtitle", kind: "S",
+            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "vplayer", description: "VPlayer subtitle", kind: "S",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "xpm", description: "XPM (X PixMap) image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: false, isIntraOnly: true, isLossy: false, isLossless: true),
+        .init(
+            name: "xwd", description: "XWD (X Window Dump) image (pure Swift)", kind: "V",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
     ]
 
@@ -1127,6 +1318,19 @@ public enum Capabilities {
         .init(
             name: "yadif_videotoolbox", signature: "V->V",
             description: "YADIF for VideoToolbox/Apple Silicon frames."),
+        // v1.7 Remaining 9 Native FFmpeg 9.1 Filters (482/483 FFmpeg 9.1 filter parity — 99.8%)
+        .init(
+            name: "arnndn", signature: "A->A", description: "Reduce noise from speech using Recurrent Neural Networks."),
+        .init(name: "asendcmd", signature: "A->A", description: "Send commands to audio filters."),
+        .init(name: "ccrepack", signature: "V->V", description: "Repack CEA-708 closed caption metadata."),
+        .init(name: "codecview", signature: "V->V", description: "Visualize motion vectors, blocks, and QP."),
+        .init(name: "fieldhint", signature: "V->V", description: "Field matching using hints."),
+        .init(name: "fsync", signature: "V->V", description: "Synchronize video frames from external source."),
+        .init(
+            name: "nnedi", signature: "V->V",
+            description: "Apply neural network edge directed interpolation intra-only deinterlacer."),
+        .init(name: "qp", signature: "V->V", description: "Change video quantization parameters."),
+        .init(name: "sendcmd", signature: "V->V", description: "Send commands to video filters."),
     ]
 
     public static func renderVersion(toolName: String) -> String {

@@ -270,14 +270,40 @@ public struct MediaProbe: Encodable, Sendable {
 
         let ext = (url.pathExtension.isEmpty ? (sniffedExt ?? "") : url.pathExtension).lowercased()
 
-        if ["gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic"]
-            .contains(ext),
+        if [
+            "gif", "bmp", "ppm", "pgm", "pam", "png", "jpg", "jpeg", "webp", "tiff", "tif", "heic",
+            "jp2", "j2k", "exr", "apng", "jxl", "psd", "dds", "astc", "ico", "pict", "pct",
+        ].contains(ext),
             let imageProbe = inspectImage(
                 url: url, displayPath: displayPath, fileSize: fileSize, ext: ext)
         {
             return imageProbe
         }
-        if ["srt", "vtt", "ass", "ssa"].contains(ext),
+        if ["ras", "sun", "sunrast", "xwd", "xpm", "dpx", "pgmyuv"].contains(ext),
+            let img = try? ImageFormatPipeline.decodeImageFramesBGRA(url: url).first
+        {
+            let codecName =
+                switch ext {
+                case "ras", "sun", "sunrast": "sunrast"
+                default: ext
+                }
+            return MediaProbe(
+                streams: [
+                    Stream(
+                        index: 0, id: "0x0", codec_name: codecName, codec_long_name: codecName.uppercased(),
+                        codec_type: "video", codec_tag_string: "[0][0][0][0]", media_subtype: nil,
+                        width: Int32(img.width), height: Int32(img.height), pix_fmt: "rgba",
+                        r_frame_rate: "25/1", avg_frame_rate: "25/1", start_time: "0.000000",
+                        duration: nil, bit_rate: nil, sample_fmt: nil, sample_rate: nil,
+                        channels: nil, bits_per_sample: nil)
+                ],
+                format: Format(
+                    filename: displayPath, nb_streams: 1, format_name: "\(codecName)_pipe",
+                    format_long_name: "piped \(codecName) sequence", start_time: "0.000000",
+                    duration: nil, size: fileSize.map(String.init), bit_rate: nil, tags: nil)
+            )
+        }
+        if SubtitlePipeline.subtitleExtensions.contains(ext),
             let subProbe = try? inspectSubtitleFile(
                 url: url, displayPath: displayPath, fileSize: fileSize, ext: ext)
         {
@@ -395,6 +421,66 @@ public struct MediaProbe: Encodable, Sendable {
         }
         if ext == "voc" {
             return try V08Formats.probeVOC(url: url)
+        }
+        if ["sox", "ircam", "nist", "avr", "pvf", "ilbc", "amr", "amrnb", "amrwb", "ac3", "eac3", "mp1", "mp2"]
+            .contains(ext),
+            let raw = try? Data(contentsOf: url)
+        {
+            let probed: (sr: Int, ch: Int, codecName: String)?
+            switch ext {
+            case "sox":
+                probed = (try? V17RawESAndAudioContainers.decodeSoX(raw)).map {
+                    ($0.sampleRate, $0.channels, "pcm_s32le")
+                }
+            case "ircam":
+                probed = (try? V17RawESAndAudioContainers.decodeIRCAM(raw)).map {
+                    ($0.sampleRate, $0.channels, "pcm_s16le")
+                }
+            case "nist":
+                probed = (try? V17RawESAndAudioContainers.decodeNIST(raw)).map {
+                    ($0.sampleRate, $0.channels, "pcm_s16le")
+                }
+            case "avr":
+                probed = (try? V17RawESAndAudioContainers.decodeAVR(raw)).map {
+                    ($0.sampleRate, $0.channels, "pcm_s16be")
+                }
+            case "pvf":
+                probed = (try? V17RawESAndAudioContainers.decodePVF(raw)).map {
+                    ($0.sampleRate, $0.channels, "pcm_s16be")
+                }
+            case "ilbc":
+                probed =
+                    (raw.starts(with: Data("#!iLBC20\n".utf8)) || raw.starts(with: Data("#!iLBC30\n".utf8)))
+                    ? (8000, 1, "ilbc") : nil
+            case "amr", "amrnb":
+                probed = raw.starts(with: Data("#!AMR\n".utf8)) ? (8000, 1, "amr_nb") : nil
+            case "amrwb":
+                probed = raw.starts(with: Data("#!AMR-WB\n".utf8)) ? (16000, 1, "amr_wb") : nil
+            case "ac3", "eac3":
+                let p = V17RawESAndAudioContainers.splitAC3OrEAC3Frames(raw)
+                probed = p.frames.isEmpty ? nil : (p.sampleRate, p.channels, p.isEAC3 ? "eac3" : "ac3")
+            default:
+                probed = (try? V17AppleFrameworkCodecs.decodeMPEGAudioLayer1Or2(raw)).map {
+                    ($0.sampleRate, $0.channels, $0.layer == 1 ? "mp1" : "mp2")
+                }
+            }
+            if let probed {
+                return MediaProbe(
+                    streams: [
+                        Stream(
+                            index: 0, id: "0x0", codec_name: probed.codecName,
+                            codec_long_name: probed.codecName.uppercased(),
+                            codec_type: "audio", codec_tag_string: "[0][0][0][0]", media_subtype: nil,
+                            width: nil, height: nil, pix_fmt: nil, r_frame_rate: nil, avg_frame_rate: nil,
+                            start_time: "0.000000", duration: nil, bit_rate: nil, sample_fmt: "s16",
+                            sample_rate: String(probed.sr), channels: UInt32(max(1, probed.ch)), bits_per_sample: 16)
+                    ],
+                    format: Format(
+                        filename: displayPath, nb_streams: 1, format_name: ext,
+                        format_long_name: ext.uppercased(), start_time: "0.000000",
+                        duration: nil, size: fileSize.map(String.init), bit_rate: nil, tags: nil)
+                )
+            }
         }
         if ext == "ff" || ext == "farbfeld" {
             return try V09Formats.probeFarbfeld(url: url)
@@ -1020,7 +1106,17 @@ public struct MediaProbe: Encodable, Sendable {
         let cues = try SubtitleDocument.parse(url: url)
         let lastEnd = cues.map(\.endSeconds).max() ?? 0.0
         let durStr = decimal(lastEnd, places: 6)
-        let codecName = ext == "vtt" ? "webvtt" : (ext == "ssa" ? "ass" : ext)
+        let codecName: String =
+            switch ext {
+            case "vtt": "webvtt"
+            case "ssa": "ass"
+            case "jss": "jacosub"
+            case "aqt": "aqtitle"
+            case "rt": "realtext"
+            case "smi": "sami"
+            case "txt": "text"
+            default: ext
+            }
         let stream = Stream(
             index: 0, id: "0x0",
             codec_name: codecName, codec_long_name: "Subtitle (\(codecName.uppercased()))",
