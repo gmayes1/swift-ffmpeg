@@ -20,11 +20,12 @@ public enum LavfiSourceKind: Sendable {
     case hilbert(sampleRate: Int, channels: Int, duration: Double)
     case afdelaysrc(delaySamples: Double, taps: Int, sampleRate: Int, channels: Int, duration: Double)
     case afirsrc(cutoffNorm: Double, taps: Int, sampleRate: Int, channels: Int, duration: Double)
+    case afireqsrc(taps: Int, sampleRate: Int, channels: Int, duration: Double)
 
     public var isVideo: Bool {
         switch self {
         case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern, .coreimagesrc: true
-        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc: false
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc, .afireqsrc: false
         }
     }
 
@@ -35,6 +36,7 @@ public enum LavfiSourceKind: Sendable {
         let defaultDims = try VideoDimensions(width: 320, height: 240)
         let isAudioSource = [
             "sine", "anullsrc", "anoisesrc", "aevalsrc", "sinc", "hilbert", "afdelaysrc", "afirsrc",
+            "afireqsrc", "abuffer", "amovie",
         ].contains(name)
         let dims =
             if !isAudioSource, let sizeStr = params["size"] ?? params["s"] {
@@ -74,7 +76,7 @@ public enum LavfiSourceKind: Sendable {
             return .anoisesrc(amplitude: amp, sampleRate: sr, channels: ch, duration: duration)
         case "allrgb", "allyuv", "colorchart", "gradients", "haldclutsrc", "life", "mandelbrot",
             "pal75bars", "pal100bars", "smptehdbars", "zoneplate", "sierpinski", "yuvtestsrc",
-            "cellauto", "nullsrc", "perlin", "mptestsrc", "colorspectrum":
+            "cellauto", "nullsrc", "perlin", "mptestsrc", "colorspectrum", "avsynctest", "buffer", "movie":
             return .pattern(name: name, dimensions: dims, fps: fps, duration: duration)
         case "coreimagesrc":
             let ciName = params["filter"] ?? "CICheckerboardGenerator"
@@ -101,6 +103,14 @@ public enum LavfiSourceKind: Sendable {
             let taps = (params["taps"] ?? params["t"]).flatMap(Int.init) ?? 65
             let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
             return .afirsrc(cutoffNorm: fc, taps: max(3, taps), sampleRate: sr, channels: 1, duration: duration)
+        case "afireqsrc":
+            let taps = (params["taps"] ?? params["t"]).flatMap(Int.init) ?? 65
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            return .afireqsrc(taps: max(3, taps), sampleRate: sr, channels: 1, duration: duration)
+        case "abuffer", "amovie":
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            let ch = parseChannelLayout(params["channel_layout"] ?? params["cl"] ?? "2")
+            return .anullsrc(sampleRate: sr, channels: ch, duration: duration)
         default:
             throw FFmpegError.unsupportedFilter("lavfi source '\(name)'")
         }
@@ -388,7 +398,7 @@ public enum LavfiGenerator {
                 }
             }
 
-        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc:
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc, .afireqsrc:
             break
         }
     }
@@ -470,6 +480,15 @@ public enum LavfiGenerator {
         case .afirsrc(let fc, let taps, _, let channels, _):
             return V14CreatorFilters.generateAFIRSrcSamples(
                 cutoffNorm: fc, taps: taps, frameCount: frameCount, channels: channels)
+
+        case .afireqsrc(let taps, let sr, let channels, _):
+            let ir = V16AudioAndVisualizers.generateAFIREQSource(
+                taps: taps, sampleRate: sr, gains: [(100, 1.0), (1000, 1.2), (8000, 0.8)])
+            var out = [Float](repeating: 0, count: frameCount * channels)
+            for f in 0..<min(frameCount, ir.count) {
+                for c in 0..<channels { out[f * channels + c] = ir[f] }
+            }
+            return out
 
         case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern, .coreimagesrc:
             return []

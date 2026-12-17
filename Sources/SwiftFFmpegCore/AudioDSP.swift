@@ -100,6 +100,21 @@ public enum AudioFilter: Sendable {
     case firequalizer(entries: [(freqHz: Double, gainDB: Double)])
     case mcompand(lowCrossoverHz: Double, highCrossoverHz: Double)
     case anullsink
+    // v1.6 Advanced Audio DSP Filters
+    case adynamicequalizer(
+        dfreq: Double, dqfactor: Double, tfreq: Double, tqfactor: Double, threshold: Double, ratio: Double)
+    case afftfilt(realExpr: FilterExpr, imagExpr: FilterExpr?, windowSize: Int)
+    case afwtdn(sigma: Float, levels: Int)
+    case aiir(bCoeffs: [Double], aCoeffs: [Double])
+    case anequalizer(bands: [(freqHz: Double, widthHz: Double, gainDB: Double)])
+    case abench
+    case alatency
+    case ametadata
+    case aperms
+    case acue
+    case arealtime
+    case asidedata
+    case abuffersink
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -626,6 +641,71 @@ public enum AudioFilter: Sendable {
             case "anullsink":
                 filters.append(.anullsink)
 
+            case "adynamicequalizer":
+                let df = max(20.0, Double(kv["dfrequency"] ?? kv["dfreq"] ?? "1000") ?? 1000.0)
+                let dq = max(0.1, Double(kv["dqfactor"] ?? "1.0") ?? 1.0)
+                let tf = max(20.0, Double(kv["tfrequency"] ?? kv["tfreq"] ?? String(df)) ?? df)
+                let tq = max(0.1, Double(kv["tqfactor"] ?? "1.0") ?? 1.0)
+                let thr = max(1e-4, Double(kv["threshold"] ?? "0.1") ?? 0.1)
+                let ratio = max(1.0, Double(kv["ratio"] ?? "2.0") ?? 2.0)
+                filters.append(
+                    .adynamicequalizer(
+                        dfreq: df, dqfactor: dq, tfreq: tf, tqfactor: tq, threshold: thr, ratio: ratio))
+
+            case "afftfilt":
+                let realRaw = kv["real"] ?? positional.first ?? "real"
+                let imagRaw = kv["imag"]
+                let winSize = max(64, min(4096, Int(kv["win_size"] ?? "512") ?? 512))
+                filters.append(
+                    .afftfilt(
+                        realExpr: try FilterExpr.parse(realRaw),
+                        imagExpr: try imagRaw.map(FilterExpr.parse),
+                        windowSize: winSize))
+
+            case "afwtdn":
+                let sig = Float(max(0.0, Double(kv["sigma"] ?? positional.first ?? "0.01") ?? 0.01))
+                let lvls = max(1, min(6, Int(kv["levels"] ?? "3") ?? 3))
+                filters.append(.afwtdn(sigma: sig, levels: lvls))
+
+            case "aiir":
+                let bStr = kv["b"] ?? kv["zeros"] ?? "1 0"
+                let aStr = kv["a"] ?? kv["poles"] ?? "1"
+                let bCoeffs = bStr.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0) }
+                let aCoeffs = aStr.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0) }
+                filters.append(
+                    .aiir(bCoeffs: bCoeffs.isEmpty ? [1.0] : bCoeffs, aCoeffs: aCoeffs.isEmpty ? [1.0] : aCoeffs))
+
+            case "anequalizer":
+                var bands: [(freqHz: Double, widthHz: Double, gainDB: Double)] = []
+                let raw = kv["params"] ?? positional.first ?? "c0 f=1000 w=200 g=0"
+                for seg in raw.split(separator: "|") {
+                    var freq = 1000.0
+                    var width = 200.0
+                    var gain = 0.0
+                    for tok in seg.split(separator: " ") {
+                        let kvTok = tok.split(separator: "=", maxSplits: 1)
+                        if kvTok.count == 2, let val = Double(kvTok[1]) {
+                            switch kvTok[0] {
+                            case "f": freq = val
+                            case "w": width = val
+                            case "g": gain = val
+                            default: break
+                            }
+                        }
+                    }
+                    bands.append((freq, width, gain))
+                }
+                filters.append(.anequalizer(bands: bands))
+
+            case "abench": filters.append(.abench)
+            case "alatency": filters.append(.alatency)
+            case "ametadata": filters.append(.ametadata)
+            case "aperms": filters.append(.aperms)
+            case "acue": filters.append(.acue)
+            case "arealtime": filters.append(.arealtime)
+            case "asidedata": filters.append(.asidedata)
+            case "abuffersink": filters.append(.abuffersink)
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -731,6 +811,13 @@ public final class AudioDSPProcessor {
         case apad(padSamples: Int)
         case atrim(startSample: Int, endSample: Int?, seenFrames: Int)
         case aloop(loopCount: Int)
+        case adynamicequalizer(
+            dfreq: Double, dqfactor: Double, tfreq: Double, tqfactor: Double, threshold: Double, ratio: Double)
+        case afftfilt(realExpr: FilterExpr, imagExpr: FilterExpr?, windowSize: Int)
+        case afwtdn(sigma: Float, levels: Int)
+        case aiir(bCoeffs: [Double], aCoeffs: [Double])
+        case anequalizer(bands: [(freqHz: Double, widthHz: Double, gainDB: Double)])
+        case abench
         case passthrough
     }
 
@@ -989,6 +1076,22 @@ public final class AudioDSPProcessor {
             case .mcompand(let lo, let hi):
                 stages.append(.mcompand(lowCrossoverHz: lo, highCrossoverHz: hi))
             case .anullsink:
+                stages.append(.passthrough)
+            case .adynamicequalizer(let df, let dq, let tf, let tq, let thr, let ratio):
+                stages.append(
+                    .adynamicequalizer(
+                        dfreq: df, dqfactor: dq, tfreq: tf, tqfactor: tq, threshold: thr, ratio: ratio))
+            case .afftfilt(let re, let im, let ws):
+                stages.append(.afftfilt(realExpr: re, imagExpr: im, windowSize: ws))
+            case .afwtdn(let sig, let lvls):
+                stages.append(.afwtdn(sigma: sig, levels: lvls))
+            case .aiir(let b, let a):
+                stages.append(.aiir(bCoeffs: b, aCoeffs: a))
+            case .anequalizer(let bands):
+                stages.append(.anequalizer(bands: bands))
+            case .abench, .alatency:
+                stages.append(.abench)
+            case .ametadata, .aperms, .acue, .arealtime, .asidedata, .abuffersink:
                 stages.append(.passthrough)
             case .chorus(let d, let sp):
                 let maxD = max(16, Int(0.03 * Double(sampleRate))) * channels
@@ -1851,6 +1954,31 @@ public final class AudioDSPProcessor {
                     let orig = samples
                     for _ in 0..<loopCount { samples.append(contentsOf: orig) }
                 }
+
+            case .adynamicequalizer(let df, let dq, let tf, let tq, let thr, let ratio):
+                V16AudioAndVisualizers.applyDynamicEqualizer(
+                    samples: &samples, sampleRate: sampleRate, channels: channels,
+                    dfreq: df, dqfactor: dq, tfreq: tf, tqfactor: tq, threshold: thr, ratio: ratio)
+
+            case .afftfilt(let re, let im, let ws):
+                V16AudioAndVisualizers.applyAFFTFilter(
+                    samples: &samples, sampleRate: sampleRate, channels: channels,
+                    realExpr: re, imagExpr: im, windowSize: ws)
+
+            case .afwtdn(let sig, let lvls):
+                V16AudioAndVisualizers.applyWaveletAudioDenoise(
+                    samples: &samples, channels: channels, sigma: sig, levels: lvls)
+
+            case .aiir(let b, let a):
+                V16AudioAndVisualizers.applyAIIR(samples: &samples, channels: channels, bCoeffs: b, aCoeffs: a)
+
+            case .anequalizer(let bands):
+                V16AudioAndVisualizers.applyANEqualizer(
+                    samples: &samples, sampleRate: sampleRate, channels: channels, bands: bands)
+
+            case .abench:
+                DiagnosticContext.current.emit(
+                    .info, "[abench] samples:\(samples.count) sr:\(Int(sampleRate)) ch:\(channels)")
 
             case .passthrough:
                 break

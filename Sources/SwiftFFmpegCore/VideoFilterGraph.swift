@@ -145,6 +145,115 @@ public enum VideoFilter: Sendable {
     case v360(outputProj: String, yaw: Double, pitch: Double, roll: Double, fov: Double)
     case reverse
     case nullsink
+    // v1.6 Apple Silicon Creator & Broadcast Video Filters
+    case lut1d(lut: V16CreatorVideoFilters.CubeLUT1D)
+    case selectivecolor(config: V16CreatorVideoFilters.SelectiveColorConfig)
+    case huesaturation(hue: Double, saturation: Double, intensity: Double, strength: Double)
+    case hsvkey(hue: Double, sat: Double, val: Double, similarity: Double, blend: Double)
+    case hsvhold(hue: Double, sat: Double, val: Double, similarity: Double, blend: Double)
+    case colormatrix(src: String, dst: String)
+    case colorspace(target: String, limitedRange: Bool)
+    case shear(shx: Double, shy: Double, rgba: (UInt8, UInt8, UInt8, UInt8))
+    case tiltandshift(start: Double, end: Double, blur: Int)
+    case gradfun(strength: Double, radius: Int)
+    case nlmeans(strength: Double, patch: Int, research: Int)
+    case dctdnoiz(sigma: Double)
+    case fftfilt(dcOffset: Double, weightExpr: FilterExpr?)
+    case fftdnoiz(sigma: Double, amount: Double)
+    case owdenoise(depth: Int, strength: Double)
+    case vaguedenoiser(threshold: Double, levels: Int, soft: Bool)
+    case removegrain(mode: Int)
+    case smartblur(radius: Int, strength: Double, threshold: Double)
+    case sab(radius: Int, strength: Double, threshold: Double)
+    case spp(sigma: Double, soft: Bool)
+    case fspp(sigma: Double)
+    case pp7(sigma: Double)
+    case uspp(sigma: Double)
+    case hqx(scale: Int)
+    case floodfill(x: Int, y: Int, srcRGBA: (UInt8, UInt8, UInt8, UInt8)?, dstRGBA: (UInt8, UInt8, UInt8, UInt8))
+    case maskfun(low: UInt8, high: UInt8, fill: UInt8)
+    case shufflepixels(mode: String, inverse: Bool, blockW: Int, blockH: Int, seed: UInt64)
+    case elbg(codebookLength: Int, steps: Int)
+    case latticepal
+    case removelogo(maskPath: String?)
+    case dedot
+    case backgroundkey(threshold: Double, similarity: Double, blend: Double)
+    case lagfun(decay: Double)
+    case tlut2(expr: FilterExpr)
+    case tmidequalizer
+    case photosensitivity(threshold: Double)
+    case deshake(rx: Int, ry: Int)
+    case scaleVT(widthExpr: FilterExpr, heightExpr: FilterExpr)
+    case transposeVT(mode: Int)
+    case yadifVT
+    case premultiplyDynamic(unpremultiply: Bool)
+    case hwupload
+    case hwdownload
+    case hwmap
+    case ciescope(size: Int)
+    case oscilloscope(cx: Double, cy: Double, size: Double)
+    case datascope(x: Int, y: Int, width: Int, height: Int)
+    case pixscope(rx: Double, ry: Double, rw: Int, rh: Int)
+    case thistogram(width: Int)
+    case showpalette(tileSize: Int)
+    case drawgraph(width: Int, height: Int)
+    case graphmonitor(width: Int, height: Int)
+    case scdet(threshold: Double)
+    case blackframe(amount: Double, threshold: Double)
+    case freezedetect(noise: Double)
+    case blockdetect(period: Int)
+    case bitplanenoise(bit: Int)
+    case siti
+    case vmafmotion
+    case colordetect
+    case greyedge
+    case idet
+    case vfrdet
+    case readeia608
+    case readvitc
+    case field(isBottom: Bool)
+    case interlace(topFieldFirst: Bool)
+    case tinterlace(topFieldFirst: Bool)
+    case doubleweave
+    case fieldorder(topFieldFirst: Bool)
+    case phase
+    case w3fdif(parityBottom: Bool)
+    case estdif
+    case kerndeint(thresh: Int)
+    case mcdeint
+    case il(deinterleave: Bool)
+    case telecine
+    case detelecine
+    case pullup
+    case repeatfields
+    case dejudder
+    case minterpolate(blendWeight: Double)
+    case mestimate
+    case findRect
+    case coverRect(x: Int, y: Int, w: Int, h: Int)
+    case untile(cols: Int, rows: Int)
+    case framerate(Double)
+    case framestep(step: Int)
+    case loop(count: Int)
+    case mpdecimate
+    case random
+    case shuffleframes
+    case thumbnail
+    case bench
+    case latency
+    case setfield
+    case setparams
+    case setrange
+    case settb
+    case noformat
+    case perms
+    case metadata
+    case sidedata
+    case addroi
+    case cue
+    case realtime
+    case pixdesctest
+    case buffersink
 
     public static func parseChain(_ graph: String?) throws -> [VideoFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -883,6 +992,432 @@ public enum VideoFilter: Sendable {
             case "nullsink":
                 result.append(.nullsink)
 
+            case "lut1d":
+                if let file = kv["file"] ?? positional.first, !file.isEmpty {
+                    result.append(.lut1d(lut: try V16CreatorVideoFilters.CubeLUT1D.parse(filePath: file)))
+                } else {
+                    result.append(.lut1d(lut: .identity))
+                }
+
+            case "selectivecolor":
+                func parseQuad(_ raw: String?) -> (Double, Double, Double, Double) {
+                    guard let raw else { return (0, 0, 0, 0) }
+                    let parts = raw.split(whereSeparator: { $0 == " " || $0 == "|" }).compactMap { Double($0) }
+                    return (
+                        parts.count > 0 ? parts[0] : 0,
+                        parts.count > 1 ? parts[1] : 0,
+                        parts.count > 2 ? parts[2] : 0,
+                        parts.count > 3 ? parts[3] : 0
+                    )
+                }
+                let rel = (kv["correction_method"]?.lowercased() == "relative")
+                let cfg = V16CreatorVideoFilters.SelectiveColorConfig(
+                    reds: parseQuad(kv["reds"]),
+                    yellows: parseQuad(kv["yellows"]),
+                    greens: parseQuad(kv["greens"]),
+                    cyans: parseQuad(kv["cyans"]),
+                    blues: parseQuad(kv["blues"]),
+                    magentas: parseQuad(kv["magentas"]),
+                    whites: parseQuad(kv["whites"]),
+                    neutrals: parseQuad(kv["neutrals"]),
+                    blacks: parseQuad(kv["blacks"]),
+                    isRelative: rel
+                )
+                result.append(.selectivecolor(config: cfg))
+
+            case "huesaturation":
+                let h = Double(kv["hue"] ?? "0") ?? 0
+                let s = Double(kv["saturation"] ?? "0") ?? 0
+                let i = Double(kv["intensity"] ?? "0") ?? 0
+                let str = Double(kv["strength"] ?? "100") ?? 100
+                result.append(.huesaturation(hue: h, saturation: s, intensity: i, strength: str))
+
+            case "hsvkey":
+                let h = Double(kv["hue"] ?? "0") ?? 0
+                let s = Double(kv["sat"] ?? "-1") ?? -1
+                let v = Double(kv["val"] ?? "-1") ?? -1
+                let sim = Double(kv["similarity"] ?? "0.15") ?? 0.15
+                let bld = Double(kv["blend"] ?? "0.0") ?? 0.0
+                result.append(.hsvkey(hue: h, sat: s, val: v, similarity: sim, blend: bld))
+
+            case "hsvhold":
+                let h = Double(kv["hue"] ?? "0") ?? 0
+                let s = Double(kv["sat"] ?? "-1") ?? -1
+                let v = Double(kv["val"] ?? "-1") ?? -1
+                let sim = Double(kv["similarity"] ?? "0.15") ?? 0.15
+                let bld = Double(kv["blend"] ?? "0.0") ?? 0.0
+                result.append(.hsvhold(hue: h, sat: s, val: v, similarity: sim, blend: bld))
+
+            case "colormatrix":
+                let src = kv["src"] ?? (positional.count > 0 ? positional[0] : "bt601")
+                let dst = kv["dst"] ?? (positional.count > 1 ? positional[1] : "bt709")
+                result.append(.colormatrix(src: src, dst: dst))
+
+            case "colorspace":
+                let target = kv["all"] ?? kv["space"] ?? "bt709"
+                let limited = (kv["range"]?.lowercased() == "tv" || kv["range"]?.lowercased() == "mpeg")
+                result.append(.colorspace(target: target, limitedRange: limited))
+
+            case "shear":
+                let shx = Double(kv["shx"] ?? (positional.count > 0 ? positional[0] : "0.0")) ?? 0.0
+                let shy = Double(kv["shy"] ?? (positional.count > 1 ? positional[1] : "0.0")) ?? 0.0
+                let fill = parseColorRGBA(kv["fillcolor"] ?? kv["c"] ?? "black")
+                result.append(.shear(shx: shx, shy: shy, rgba: fill))
+
+            case "tiltandshift":
+                let st = Double(kv["start"] ?? "0.35") ?? 0.35
+                let en = Double(kv["end"] ?? "0.65") ?? 0.65
+                let bl = max(1, Int(kv["blur"] ?? "4") ?? 4)
+                result.append(.tiltandshift(start: st, end: en, blur: bl))
+
+            case "gradfun":
+                let str = Double(kv["strength"] ?? positional.first ?? "1.2") ?? 1.2
+                let rad = max(4, min(32, Int(kv["radius"] ?? "8") ?? 8))
+                result.append(.gradfun(strength: str, radius: rad))
+
+            case "nlmeans":
+                let s = Double(kv["s"] ?? positional.first ?? "1.0") ?? 1.0
+                let p = max(3, min(7, Int(kv["p"] ?? "3") ?? 3))
+                let r = max(3, min(9, Int(kv["r"] ?? "5") ?? 5))
+                result.append(.nlmeans(strength: s, patch: p, research: r))
+
+            case "dctdnoiz":
+                let sig = Double(kv["sigma"] ?? kv["s"] ?? positional.first ?? "4.5") ?? 4.5
+                result.append(.dctdnoiz(sigma: sig))
+
+            case "fftfilt":
+                let dc = Double(kv["dc_Y"] ?? kv["dc_U"] ?? "0") ?? 0
+                let wRaw = kv["weight_Y"] ?? kv["weight_U"]
+                let wExpr = try wRaw.map(FilterExpr.parse)
+                result.append(.fftfilt(dcOffset: dc, weightExpr: wExpr))
+
+            case "fftdnoiz":
+                let sig = Double(kv["sigma"] ?? positional.first ?? "1.0") ?? 1.0
+                let amt = Double(kv["amount"] ?? "1.0") ?? 1.0
+                result.append(.fftdnoiz(sigma: sig, amount: amt))
+
+            case "owdenoise":
+                let d = max(1, min(4, Int(kv["depth"] ?? "2") ?? 2))
+                let str = Double(kv["luma_strength"] ?? kv["ls"] ?? "4.0") ?? 4.0
+                result.append(.owdenoise(depth: d, strength: str))
+
+            case "vaguedenoiser":
+                let thr = Double(kv["threshold"] ?? positional.first ?? "2.0") ?? 2.0
+                let nsteps = max(1, min(4, Int(kv["nsteps"] ?? "2") ?? 2))
+                let soft = (kv["method"]?.lowercased() != "hard")
+                result.append(.vaguedenoiser(threshold: thr, levels: nsteps, soft: soft))
+
+            case "removegrain":
+                let m = max(0, min(24, Int(kv["m0"] ?? positional.first ?? "1") ?? 1))
+                result.append(.removegrain(mode: m))
+
+            case "smartblur":
+                let r = max(1, min(4, Int((Double(kv["lr"] ?? kv["luma_radius"] ?? "1.5") ?? 1.5).rounded())))
+                let str = Double(kv["ls"] ?? kv["luma_strength"] ?? "0.8") ?? 0.8
+                let thr = Double(kv["lt"] ?? kv["luma_threshold"] ?? "15") ?? 15.0
+                result.append(.smartblur(radius: r, strength: str, threshold: thr))
+
+            case "sab":
+                let r = max(1, min(4, Int((Double(kv["lr"] ?? kv["luma_radius"] ?? "1.5") ?? 1.5).rounded())))
+                let str = Double(kv["ls"] ?? kv["luma_strength"] ?? "0.8") ?? 0.8
+                let thr = Double(kv["cd"] ?? kv["luma_max_diff"] ?? "20") ?? 20.0
+                result.append(.sab(radius: r, strength: str, threshold: thr))
+
+            case "spp":
+                let qp = Double(kv["qp"] ?? "6") ?? 6.0
+                let soft = (kv["mode"]?.lowercased() == "soft")
+                result.append(.spp(sigma: qp * 0.5, soft: soft))
+
+            case "fspp":
+                let qp = Double(kv["qp"] ?? "6") ?? 6.0
+                result.append(.fspp(sigma: qp * 0.5))
+
+            case "pp7":
+                let qp = Double(kv["qp"] ?? "6") ?? 6.0
+                result.append(.pp7(sigma: qp * 0.5))
+
+            case "uspp":
+                let qp = Double(kv["qp"] ?? "6") ?? 6.0
+                result.append(.uspp(sigma: qp * 0.5))
+
+            case "hqx":
+                let n = Int(kv["n"] ?? positional.first ?? "2") ?? 2
+                result.append(.hqx(scale: max(2, min(4, n))))
+
+            case "floodfill":
+                let fx = Int(kv["x"] ?? "0") ?? 0
+                let fy = Int(kv["y"] ?? "0") ?? 0
+                let d0 = UInt8(max(0, min(255, Int(kv["d0"] ?? "255") ?? 255)))
+                let d1 = UInt8(max(0, min(255, Int(kv["d1"] ?? "0") ?? 0)))
+                let d2 = UInt8(max(0, min(255, Int(kv["d2"] ?? "0") ?? 0)))
+                let d3 = UInt8(max(0, min(255, Int(kv["d3"] ?? "255") ?? 255)))
+                var srcCol: (UInt8, UInt8, UInt8, UInt8)?
+                if let s0 = kv["s0"].flatMap(Int.init), let s1 = kv["s1"].flatMap(Int.init),
+                    let s2 = kv["s2"].flatMap(Int.init)
+                {
+                    srcCol = (
+                        UInt8(max(0, min(255, s0))), UInt8(max(0, min(255, s1))), UInt8(max(0, min(255, s2))), 255
+                    )
+                }
+                result.append(.floodfill(x: fx, y: fy, srcRGBA: srcCol, dstRGBA: (d0, d1, d2, d3)))
+
+            case "maskfun":
+                let lo = UInt8(max(0, min(255, Int(kv["low"] ?? "10") ?? 10)))
+                let hi = UInt8(max(0, min(255, Int(kv["high"] ?? "200") ?? 200)))
+                let fill = UInt8(max(0, min(255, Int(kv["fill"] ?? "128") ?? 128)))
+                result.append(.maskfun(low: lo, high: hi, fill: fill))
+
+            case "shufflepixels":
+                let mode = kv["mode"] ?? "horizontal"
+                let inv = (kv["direction"]?.lowercased() == "inverse")
+                let bw = max(1, Int(kv["width"] ?? "4") ?? 4)
+                let bh = max(1, Int(kv["height"] ?? "4") ?? 4)
+                let seed = UInt64(kv["seed"] ?? "42") ?? 42
+                result.append(.shufflepixels(mode: mode, inverse: inv, blockW: bw, blockH: bh, seed: seed))
+
+            case "elbg":
+                let k = max(2, min(256, Int(kv["codebook_length"] ?? kv["l"] ?? "16") ?? 16))
+                let steps = max(1, min(6, Int(kv["nb_steps"] ?? kv["n"] ?? "2") ?? 2))
+                result.append(.elbg(codebookLength: k, steps: steps))
+
+            case "latticepal":
+                result.append(.latticepal)
+
+            case "removelogo":
+                result.append(.removelogo(maskPath: kv["filename"] ?? kv["f"] ?? positional.first))
+
+            case "dedot":
+                result.append(.dedot)
+
+            case "backgroundkey":
+                let thr = Double(kv["threshold"] ?? "0.08") ?? 0.08
+                let sim = Double(kv["similarity"] ?? "0.10") ?? 0.10
+                let bld = Double(kv["blend"] ?? "0.0") ?? 0.0
+                result.append(.backgroundkey(threshold: thr, similarity: sim, blend: bld))
+
+            case "lagfun":
+                let dec = Double(kv["decay"] ?? positional.first ?? "0.95") ?? 0.95
+                result.append(.lagfun(decay: dec))
+
+            case "tlut2":
+                let exprStr = kv["c0"] ?? positional.first ?? "(x+y)/2"
+                result.append(.tlut2(expr: try FilterExpr.parse(exprStr)))
+
+            case "tmidequalizer":
+                result.append(.tmidequalizer)
+
+            case "photosensitivity":
+                let thr = Double(kv["threshold"] ?? "3.0") ?? 3.0
+                result.append(.photosensitivity(threshold: thr))
+
+            case "deshake":
+                let rx = max(1, Int(kv["rx"] ?? "8") ?? 8)
+                let ry = max(1, Int(kv["ry"] ?? "8") ?? 8)
+                result.append(.deshake(rx: rx, ry: ry))
+
+            case "scale_vt":
+                let wStr = kv["w"] ?? kv["width"] ?? (positional.count > 0 ? positional[0] : "iw")
+                let hStr = kv["h"] ?? kv["height"] ?? (positional.count > 1 ? positional[1] : "ih")
+                result.append(.scaleVT(widthExpr: try FilterExpr.parse(wStr), heightExpr: try FilterExpr.parse(hStr)))
+
+            case "transpose_vt":
+                let dirStr = kv["dir"] ?? positional.first ?? "1"
+                let mode = Int(dirStr) ?? 1
+                result.append(.transposeVT(mode: max(0, min(3, mode))))
+
+            case "yadif_videotoolbox":
+                result.append(.yadifVT)
+
+            case "premultiply_dynamic":
+                let unpre = (kv["mode"]?.lowercased() == "unpremultiply")
+                result.append(.premultiplyDynamic(unpremultiply: unpre))
+
+            case "hwupload":
+                result.append(.hwupload)
+            case "hwdownload":
+                result.append(.hwdownload)
+            case "hwmap":
+                result.append(.hwmap)
+
+            case "ciescope":
+                let s = max(64, min(1024, Int(kv["size"] ?? kv["s"] ?? "256") ?? 256))
+                result.append(.ciescope(size: s))
+
+            case "oscilloscope":
+                let cx = Double(kv["x"] ?? "0.5") ?? 0.5
+                let cy = Double(kv["y"] ?? "0.5") ?? 0.5
+                let s = Double(kv["s"] ?? "0.8") ?? 0.8
+                result.append(.oscilloscope(cx: cx, cy: cy, size: s))
+
+            case "datascope":
+                var ow = 128
+                var oh = 128
+                if let sStr = kv["s"] ?? kv["size"], let d = try? VideoDimensions(parsing: sStr) {
+                    ow = d.width
+                    oh = d.height
+                }
+                let x = Int(kv["x"] ?? "0") ?? 0
+                let y = Int(kv["y"] ?? "0") ?? 0
+                result.append(.datascope(x: x, y: y, width: ow, height: oh))
+
+            case "pixscope":
+                let rx = Double(kv["x"] ?? "0.5") ?? 0.5
+                let ry = Double(kv["y"] ?? "0.5") ?? 0.5
+                let rw = max(1, Int(kv["w"] ?? "7") ?? 7)
+                let rh = max(1, Int(kv["h"] ?? "7") ?? 7)
+                result.append(.pixscope(rx: rx, ry: ry, rw: rw, rh: rh))
+
+            case "thistogram":
+                let tw = max(16, Int(kv["width"] ?? kv["w"] ?? "64") ?? 64)
+                result.append(.thistogram(width: tw))
+
+            case "showpalette":
+                let ts = max(1, min(64, Int(kv["s"] ?? positional.first ?? "8") ?? 8))
+                result.append(.showpalette(tileSize: ts))
+
+            case "drawgraph":
+                var gw = 128
+                var gh = 64
+                if let sStr = kv["size"] ?? kv["s"], let d = try? VideoDimensions(parsing: sStr) {
+                    gw = d.width
+                    gh = d.height
+                }
+                result.append(.drawgraph(width: gw, height: gh))
+
+            case "graphmonitor":
+                var gw = 128
+                var gh = 64
+                if let sStr = kv["size"] ?? kv["s"], let d = try? VideoDimensions(parsing: sStr) {
+                    gw = d.width
+                    gh = d.height
+                }
+                result.append(.graphmonitor(width: gw, height: gh))
+
+            case "scdet":
+                let thr = Double(kv["threshold"] ?? kv["t"] ?? "10.0") ?? 10.0
+                result.append(.scdet(threshold: thr))
+
+            case "blackframe":
+                let amt = Double(kv["amount"] ?? "98") ?? 98.0
+                let thr = Double(kv["threshold"] ?? kv["thresh"] ?? "32") ?? 32.0
+                result.append(.blackframe(amount: amt, threshold: thr))
+
+            case "freezedetect":
+                let noise = Double(kv["noise"] ?? kv["n"] ?? "0.001") ?? 0.001
+                result.append(.freezedetect(noise: noise))
+
+            case "blockdetect":
+                let p = max(2, Int(kv["period_min"] ?? "8") ?? 8)
+                result.append(.blockdetect(period: p))
+
+            case "bitplanenoise":
+                let b = max(0, min(7, Int(kv["bit"] ?? "1") ?? 1))
+                result.append(.bitplanenoise(bit: b))
+
+            case "siti": result.append(.siti)
+            case "vmafmotion": result.append(.vmafmotion)
+            case "colordetect": result.append(.colordetect)
+            case "greyedge": result.append(.greyedge)
+            case "idet": result.append(.idet)
+            case "vfrdet": result.append(.vfrdet)
+            case "readeia608": result.append(.readeia608)
+            case "readvitc": result.append(.readvitc)
+
+            case "field":
+                let bot = (kv["type"]?.lowercased() == "bottom" || kv["type"] == "1")
+                result.append(.field(isBottom: bot))
+
+            case "interlace":
+                let tff = (kv["scan"]?.lowercased() != "bff")
+                result.append(.interlace(topFieldFirst: tff))
+
+            case "tinterlace":
+                let tff = (kv["mode"]?.lowercased() != "interleave_bottom")
+                result.append(.tinterlace(topFieldFirst: tff))
+
+            case "doubleweave": result.append(.doubleweave)
+
+            case "fieldorder":
+                let tff = ((kv["order"] ?? positional.first)?.lowercased() != "bff")
+                result.append(.fieldorder(topFieldFirst: tff))
+
+            case "phase": result.append(.phase)
+
+            case "w3fdif":
+                let bot = (kv["parity"]?.lowercased() == "bff")
+                result.append(.w3fdif(parityBottom: bot))
+
+            case "estdif": result.append(.estdif)
+
+            case "kerndeint":
+                let thr = max(0, Int(kv["thresh"] ?? positional.first ?? "10") ?? 10)
+                result.append(.kerndeint(thresh: thr))
+
+            case "mcdeint": result.append(.mcdeint)
+
+            case "il":
+                let deint = (kv["luma_mode"]?.lowercased() != "interleave" && kv["l"]?.lowercased() != "i")
+                result.append(.il(deinterleave: deint))
+
+            case "telecine": result.append(.telecine)
+            case "detelecine": result.append(.detelecine)
+            case "pullup": result.append(.pullup)
+            case "repeatfields": result.append(.repeatfields)
+            case "dejudder": result.append(.dejudder)
+
+            case "minterpolate":
+                let w = Double(kv["blend"] ?? "0.5") ?? 0.5
+                result.append(.minterpolate(blendWeight: w))
+
+            case "mestimate": result.append(.mestimate)
+            case "find_rect": result.append(.findRect)
+
+            case "cover_rect":
+                let x = Int(kv["x"] ?? "0") ?? 0
+                let y = Int(kv["y"] ?? "0") ?? 0
+                let w = max(1, Int(kv["w"] ?? "8") ?? 8)
+                let h = max(1, Int(kv["h"] ?? "8") ?? 8)
+                result.append(.coverRect(x: x, y: y, w: w, h: h))
+
+            case "untile":
+                let layout = kv["layout"] ?? positional.first ?? "2x2"
+                let parts = layout.lowercased().split(separator: "x")
+                let cols = parts.count >= 1 ? max(1, Int(parts[0]) ?? 2) : 2
+                let rows = parts.count >= 2 ? max(1, Int(parts[1]) ?? 2) : 2
+                result.append(.untile(cols: cols, rows: rows))
+
+            case "framerate":
+                let rate = (kv["fps"] ?? positional.first).flatMap(CLIParser.parseFrameRate) ?? 30.0
+                result.append(.framerate(rate))
+
+            case "framestep":
+                let step = max(1, Int(kv["step"] ?? positional.first ?? "1") ?? 1)
+                result.append(.framestep(step: step))
+
+            case "loop":
+                let count = Int(kv["loop"] ?? "0") ?? 0
+                result.append(.loop(count: count))
+
+            case "mpdecimate": result.append(.mpdecimate)
+            case "random": result.append(.random)
+            case "shuffleframes": result.append(.shuffleframes)
+            case "thumbnail": result.append(.thumbnail)
+            case "bench": result.append(.bench)
+            case "latency": result.append(.latency)
+            case "setfield": result.append(.setfield)
+            case "setparams": result.append(.setparams)
+            case "setrange": result.append(.setrange)
+            case "settb": result.append(.settb)
+            case "noformat": result.append(.noformat)
+            case "perms": result.append(.perms)
+            case "metadata": result.append(.metadata)
+            case "sidedata": result.append(.sidedata)
+            case "addroi": result.append(.addroi)
+            case "cue": result.append(.cue)
+            case "realtime": result.append(.realtime)
+            case "pixdesctest": result.append(.pixdesctest)
+            case "buffersink": result.append(.buffersink)
+
             default:
                 throw FFmpegError.unsupportedFilter(item)
             }
@@ -974,6 +1509,35 @@ public struct VideoFilterProcessor: Sendable {
             case .vectorscope:
                 w = 256
                 h = 256
+            case .hqx(let s):
+                w *= s
+                h *= s
+            case .scaleVT(let wExpr, let hExpr):
+                let targetW = Int(wExpr.evaluate(in: ctx).rounded())
+                let targetH = Int(hExpr.evaluate(in: ctx).rounded())
+                (w, h) = resolveScaleDimensions(inW: w, inH: h, targetW: targetW, targetH: targetH)
+            case .transposeVT:
+                swap(&w, &h)
+            case .ciescope(let size):
+                w = size
+                h = size
+            case .datascope(_, _, let ow, let oh):
+                w = ow
+                h = oh
+            case .thistogram(let tw):
+                w = tw
+                h = 256
+            case .showpalette(let ts):
+                w = 16 * ts
+                h = 16 * ts
+            case .drawgraph(let gw, let gh), .graphmonitor(let gw, let gh):
+                w = gw
+                h = gh
+            case .field(let isBottom):
+                h = max(1, (h + (isBottom ? 0 : 1)) / 2)
+            case .untile(let cols, let rows):
+                w = max(1, w / max(1, cols))
+                h = max(1, h / max(1, rows))
             default:
                 break
             }
@@ -3465,6 +4029,274 @@ public struct VideoFilterProcessor: Sendable {
         case .v360(let outProj, let yaw, let pitch, let roll, let fov):
             return V14CreatorFilters.applyV360(
                 input, outputProj: outProj, yawDeg: yaw, pitchDeg: pitch, rollDeg: roll, fovDeg: fov)
+
+        // v1.6 Creator & Broadcast Video Filters
+        case .lut1d(let lut):
+            return V16CreatorVideoFilters.applyLUT1D(input, lut: lut)
+
+        case .selectivecolor(let cfg):
+            return V16CreatorVideoFilters.applySelectiveColor(input, config: cfg)
+
+        case .huesaturation(let hue, let sat, let intensity, let strength):
+            return V16CreatorVideoFilters.applyHueSaturation(
+                input, hueDegrees: hue, saturation: sat, intensity: intensity, strength: strength)
+
+        case .hsvkey(let hue, let sat, let val, let sim, let blend):
+            return V16CreatorVideoFilters.applyHSVKey(
+                input, targetHue: hue, targetSat: sat, targetVal: val, similarity: sim, blend: blend, isHold: false)
+
+        case .hsvhold(let hue, let sat, let val, let sim, let blend):
+            return V16CreatorVideoFilters.applyHSVKey(
+                input, targetHue: hue, targetSat: sat, targetVal: val, similarity: sim, blend: blend, isHold: true)
+
+        case .colormatrix(let src, let dst):
+            return V16CreatorVideoFilters.applyColorMatrix(input, src: src, dst: dst)
+
+        case .colorspace(let target, let limited):
+            return V16CreatorVideoFilters.applyColorspace(input, targetSpace: target, isLimitedRange: limited)
+
+        case .shear(let shx, let shy, let rgba):
+            return V16CreatorVideoFilters.applyShear(input, shx: shx, shy: shy, fillRGBA: rgba)
+
+        case .tiltandshift(let start, let end, let blur):
+            return V16CreatorVideoFilters.applyTiltAndShift(input, start: start, end: end, blurRadius: blur)
+
+        case .gradfun(let str, let rad):
+            return V16CreatorVideoFilters.applyGradfun(input, strength: str, radius: rad)
+
+        case .nlmeans(let str, let p, let r):
+            return V16CreatorVideoFilters.applyNLMeans(input, strength: str, patchSize: p, researchSize: r)
+
+        case .dctdnoiz(let sig):
+            return V16CreatorVideoFilters.applyDCTDenoise(input, sigma: sig, step: 4, softThreshold: false)
+
+        case .fftfilt(let dc, let wExpr):
+            return V16CreatorVideoFilters.applyFFTFilt(input, dcOffset: dc, weightExpr: wExpr)
+
+        case .fftdnoiz(let sig, let amt):
+            return V16CreatorVideoFilters.applyFFTDnoiz(input, sigma: sig, amount: amt)
+
+        case .owdenoise(let depth, let str):
+            return V16CreatorVideoFilters.applyWaveletDenoise(input, threshold: str, levels: depth, soft: true)
+
+        case .vaguedenoiser(let thr, let levels, let soft):
+            return V16CreatorVideoFilters.applyWaveletDenoise(input, threshold: thr, levels: levels, soft: soft)
+
+        case .removegrain(let mode):
+            return V16CreatorVideoFilters.applyRemoveGrain(input, mode: mode)
+
+        case .smartblur(let r, let str, let thr), .sab(let r, let str, let thr):
+            return V16CreatorVideoFilters.applyEdgeAwareBlur(input, radius: r, strength: str, threshold: thr)
+
+        case .spp(let sig, let soft):
+            return V16CreatorVideoFilters.applyDCTDenoise(input, sigma: sig, step: 4, softThreshold: soft)
+
+        case .fspp(let sig), .pp7(let sig), .uspp(let sig):
+            return V16CreatorVideoFilters.applyDCTDenoise(input, sigma: sig, step: 4, softThreshold: true)
+
+        case .hqx(let scale):
+            return V16CreatorVideoFilters.applyHQX(input, scale: scale)
+
+        case .floodfill(let x, let y, let srcCol, let dstCol):
+            return V16CreatorVideoFilters.applyFloodFill(
+                input, seedX: x, seedY: y, sourceRGBA: srcCol, destRGBA: dstCol)
+
+        case .maskfun(let lo, let hi, let fill):
+            return V16CreatorVideoFilters.applyMaskFun(input, low: lo, high: hi, fill: fill)
+
+        case .shufflepixels(let mode, let inv, let bw, let bh, let seed):
+            return V16CreatorVideoFilters.applyShufflePixels(
+                input, mode: mode, inverse: inv, blockW: bw, blockH: bh, seed: seed)
+
+        case .elbg(let k, let steps):
+            return V16CreatorVideoFilters.applyELBG(input, codebookLength: k, steps: steps)
+
+        case .latticepal:
+            return V16CreatorVideoFilters.applyLatticePal(input)
+
+        case .removelogo(let path):
+            return V16CreatorVideoFilters.applyRemoveLogo(input, maskPath: path)
+
+        case .dedot:
+            return V16CreatorVideoFilters.applyDedot(input, state: temporalState, stageIndex: stageIndex)
+
+        case .backgroundkey(let thr, let sim, let blend):
+            return V16CreatorVideoFilters.applyBackgroundKey(
+                input, threshold: thr, similarity: sim, blend: blend, state: temporalState, stageIndex: stageIndex)
+
+        case .lagfun(let dec):
+            return V16CreatorVideoFilters.applyLagfun(input, decay: dec, state: temporalState, stageIndex: stageIndex)
+
+        case .tlut2(let expr):
+            return V16CreatorVideoFilters.applyTLut2(input, expr: expr, state: temporalState, stageIndex: stageIndex)
+
+        case .tmidequalizer:
+            return V16CreatorVideoFilters.applyTMidEqualizer(input, state: temporalState, stageIndex: stageIndex)
+
+        case .photosensitivity(let thr):
+            return V16CreatorVideoFilters.applyPhotosensitivity(
+                input, threshold: thr, state: temporalState, stageIndex: stageIndex)
+
+        case .deshake(let rx, let ry):
+            return V16CreatorVideoFilters.applyDeshake(
+                input, rx: rx, ry: ry, state: temporalState, stageIndex: stageIndex)
+
+        case .scaleVT(let wExpr, let hExpr):
+            let ctx = FilterExpr.Context.videoFilter(inWidth: inW, inHeight: inH)
+            let targetW = Int(wExpr.evaluate(in: ctx).rounded())
+            let targetH = Int(hExpr.evaluate(in: ctx).rounded())
+            let (outW, outH) = resolveScaleDimensions(inW: inW, inH: inH, targetW: targetW, targetH: targetH)
+            return scaleStraightBGRA(input, toWidth: outW, height: outH)
+
+        case .transposeVT(let mode):
+            return applySingle(
+                .transpose(mode: mode), to: input, timeSeconds: timeSeconds, frameIndex: frameIndex,
+                stageIndex: stageIndex)
+
+        case .yadifVT:
+            return V16BroadcastVideoFilters.applyESTDIF(input)
+
+        case .premultiplyDynamic(let unpre):
+            return V16CreatorVideoFilters.applyPremultiplyDynamic(input, unpremultiply: unpre)
+
+        case .hwupload, .hwdownload, .hwmap:
+            return V16CreatorVideoFilters.applyHardwareSurfaceRoundTrip(input)
+
+        case .ciescope(let size):
+            return V16BroadcastVideoFilters.renderCIEScope(input, size: size)
+
+        case .oscilloscope(let cx, let cy, let s):
+            return V16BroadcastVideoFilters.applyOscilloscope(input, cx: cx, cy: cy, size: s)
+
+        case .datascope(let x, let y, let ow, let oh):
+            return V16BroadcastVideoFilters.renderDataScope(input, xOff: x, yOff: y, outW: ow, outH: oh)
+
+        case .pixscope(let rx, let ry, let rw, let rh):
+            return V16BroadcastVideoFilters.applyPixScope(input, rx: rx, ry: ry, rw: rw, rh: rh)
+
+        case .thistogram(let tw):
+            return V16BroadcastVideoFilters.renderTemporalHistogram(
+                input, width: tw, state: temporalState, stageIndex: stageIndex)
+
+        case .showpalette(let ts):
+            return V16BroadcastVideoFilters.renderShowPalette(input, tileSize: ts)
+
+        case .drawgraph(let gw, let gh), .graphmonitor(let gw, let gh):
+            return V16BroadcastVideoFilters.renderMetricGraph(
+                input, width: gw, height: gh, state: temporalState, stageIndex: stageIndex)
+
+        case .scdet(let thr):
+            _ = V16BroadcastVideoFilters.analyzeSceneChange(
+                input, threshold: thr, frameIndex: frameIndex, state: temporalState, stageIndex: stageIndex)
+            return input
+
+        case .blackframe(let amt, let thr):
+            _ = V16BroadcastVideoFilters.analyzeBlackFrame(
+                input, amountPercent: amt, threshold: thr, frameIndex: frameIndex)
+            return input
+
+        case .freezedetect(let noise):
+            _ = V16BroadcastVideoFilters.analyzeFreezeDetect(
+                input, noiseThreshold: noise, frameIndex: frameIndex, state: temporalState, stageIndex: stageIndex)
+            return input
+
+        case .blockdetect(let p):
+            _ = V16BroadcastVideoFilters.analyzeBlockDetect(input, period: p, frameIndex: frameIndex)
+            return input
+
+        case .bitplanenoise(let bit):
+            _ = V16BroadcastVideoFilters.analyzeBitPlaneNoise(input, bit: bit, frameIndex: frameIndex)
+            return input
+
+        case .siti:
+            _ = V16BroadcastVideoFilters.analyzeSITI(
+                input, frameIndex: frameIndex, state: temporalState, stageIndex: stageIndex)
+            return input
+
+        case .vmafmotion:
+            _ = V16BroadcastVideoFilters.analyzeVMAFMotion(
+                input, frameIndex: frameIndex, state: temporalState, stageIndex: stageIndex)
+            return input
+
+        case .colordetect:
+            _ = V16BroadcastVideoFilters.analyzeColorDetect(input, frameIndex: frameIndex)
+            return input
+
+        case .greyedge:
+            _ = V16BroadcastVideoFilters.analyzeGreyEdge(input, frameIndex: frameIndex)
+            return input
+
+        case .idet:
+            _ = V16BroadcastVideoFilters.analyzeIdet(input, frameIndex: frameIndex)
+            return input
+
+        case .vfrdet:
+            DiagnosticContext.current.emit(.info, String(format: "[vfrdet] frame:%d pts:%.6f", frameIndex, timeSeconds))
+            return input
+
+        case .readeia608:
+            V16BroadcastVideoFilters.analyzeReadEIA608(input, frameIndex: frameIndex)
+            return input
+
+        case .readvitc:
+            V16BroadcastVideoFilters.analyzeReadVITC(input, frameIndex: frameIndex)
+            return input
+
+        case .field(let isBottom):
+            return V16BroadcastVideoFilters.applyField(input, isBottom: isBottom)
+
+        case .interlace(let tff), .tinterlace(let tff):
+            return V16BroadcastVideoFilters.applyInterlace(
+                input, topFieldFirst: tff, state: temporalState, stageIndex: stageIndex)
+
+        case .doubleweave, .phase, .telecine, .repeatfields:
+            return V16BroadcastVideoFilters.applyInterlace(
+                input, topFieldFirst: true, state: temporalState, stageIndex: stageIndex)
+
+        case .fieldorder(let tff):
+            return V16BroadcastVideoFilters.applyFieldOrder(input, topFieldFirst: tff)
+
+        case .w3fdif(let bot):
+            return V16BroadcastVideoFilters.applyW3FDIF(input, parityBottom: bot)
+
+        case .estdif, .detelecine, .pullup:
+            return V16BroadcastVideoFilters.applyESTDIF(input)
+
+        case .kerndeint(let thr):
+            return V16BroadcastVideoFilters.applyKerndeint(input, thresh: thr)
+
+        case .mcdeint:
+            let deint = V16BroadcastVideoFilters.applyESTDIF(input)
+            return V16BroadcastVideoFilters.applyMotionInterpolate(
+                deint, blendWeight: 0.75, state: temporalState, stageIndex: stageIndex)
+
+        case .il(let deint):
+            return V16BroadcastVideoFilters.applyIL(input, deinterleave: deint)
+
+        case .minterpolate(let bw):
+            return V16BroadcastVideoFilters.applyMotionInterpolate(
+                input, blendWeight: bw, state: temporalState, stageIndex: stageIndex)
+
+        case .mestimate:
+            _ = V16BroadcastVideoFilters.analyzeMotionEstimate(
+                input, frameIndex: frameIndex, state: temporalState, stageIndex: stageIndex)
+            return input
+
+        case .coverRect(let x, let y, let cw, let ch):
+            return V16BroadcastVideoFilters.applyCoverRect(input, x: x, y: y, w: cw, h: ch)
+
+        case .untile(let cols, let rows):
+            return V16BroadcastVideoFilters.applyUntile(input, cols: cols, rows: rows, frameIndex: frameIndex)
+
+        case .bench, .latency:
+            DiagnosticContext.current.emit(
+                .info, String(format: "[bench] frame:%d pts:%.6f size:%dx%d", frameIndex, timeSeconds, inW, inH))
+            return input
+
+        case .findRect, .dejudder, .framerate, .framestep, .loop, .mpdecimate, .random, .shuffleframes, .thumbnail,
+            .setfield, .setparams, .setrange, .settb, .noformat, .perms, .metadata, .sidedata, .addroi, .cue,
+            .realtime, .pixdesctest, .buffersink:
+            return input
         }
     }
 

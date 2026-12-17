@@ -46,6 +46,60 @@ public struct FilterComplexGraph: Sendable {
         case showspectrumpic(width: Int, height: Int)
         case showwavespic(width: Int, height: Int)
         case showvolume(width: Int, height: Int, fps: Double)
+        // v1.6 Multi-Stream, Audio Visualizer, Adaptive Audio & Graph Routing Ops
+        case v16Visualizer(kind: V16AudioAndVisualizers.VisualizerKind, width: Int, height: Int, fps: Double)
+        case anlmf(order: Int, mu: Float, eps: Float)
+        case arls(order: Int, lambda: Double, delta: Double)
+        case aap(order: Int, projection: Int, mu: Float, eps: Float)
+        case acrossover(splits: [Double])
+        case headphone
+        case join(inputs: Int)
+        case ainterleave(inputs: Int)
+        case asplit(outputs: Int)
+        case aselect(expr: FilterExpr)
+        case asegment
+        case astreamselect(inputs: Int, map: Int)
+        case haldclut
+        case lut2(expr: FilterExpr)
+        case multiply(scale: Double, offset: Double)
+        case maskedthreshold(threshold: Int)
+        case midequalizer
+        case hysteresis(threshold: UInt8)
+        case convolve
+        case deconvolve
+        case xcorrelate
+        case varblur(minR: Int, maxR: Int)
+        case morpho(mode: String)
+        case framepack(format: String)
+        case freezeframes(first: Int, last: Int, replace: Int)
+        case gainmap
+        case identity
+        case vif
+        case ssim360
+        case maskedmerge
+        case maskedclamp(undershoot: Int, overshoot: Int)
+        case maskedmin
+        case maskedmax
+        case displace(edge: String)
+        case remap
+        case colormap
+        case mix(inputs: Int, weights: [Double])
+        case xmedian(inputs: Int, percentile: Double)
+        case guided(radius: Int, eps: Double)
+        case limitdiff(threshold: Double)
+        case mergeplanes(inputs: Int)
+        case interleave(inputs: Int)
+        case bm3d(sigma: Double)
+        case fieldmatch
+        case decimate(cycle: Int)
+        case signature
+        case split(outputs: Int)
+        case select(expr: FilterExpr)
+        case segment
+        case scale2ref
+        case feedback
+        case streamselect(inputs: Int, map: Int)
+        case spectrumsynth
     }
 
     public struct Node: Sendable {
@@ -299,6 +353,186 @@ public struct FilterComplexGraph: Sendable {
             let h = max(16, Int(kv["h"] ?? "40") ?? 40)
             let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
             return .showvolume(width: w, height: h, fps: fps)
+
+        // v1.6 Audio-to-Video Visualizers
+        case "avectorscope":
+            var w = 256
+            var h = 256
+            if let s = kv["s"] ?? kv["size"], let d = try? VideoDimensions(parsing: s) {
+                w = d.width
+                h = d.height
+            }
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            let mode = kv["m"] ?? kv["mode"] ?? "lissajous"
+            let zoom = Double(kv["zoom"] ?? "1.0") ?? 1.0
+            return .v16Visualizer(kind: .avectorscope(mode: mode, zoom: zoom), width: w, height: h, fps: fps)
+
+        case "showfreqs":
+            var w = 256
+            var h = 128
+            if let s = kv["s"] ?? kv["size"], let d = try? VideoDimensions(parsing: s) {
+                w = d.width
+                h = d.height
+            }
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            let mode = kv["mode"] ?? "bar"
+            return .v16Visualizer(kind: .showfreqs(mode: mode), width: w, height: h, fps: fps)
+
+        case "showcqt":
+            var w = 256
+            var h = 128
+            if let s = kv["s"] ?? kv["size"], let d = try? VideoDimensions(parsing: s) {
+                w = d.width
+                h = d.height
+            }
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            let base = Double(kv["basefreq"] ?? "65.4") ?? 65.4
+            let end = Double(kv["endfreq"] ?? "8372.0") ?? 8372.0
+            return .v16Visualizer(kind: .showcqt(baseFreq: base, endFreq: end), width: w, height: h, fps: fps)
+
+        case "showcwt", "ahistogram", "abitscope", "showspatial", "a3dscope", "adrawgraph", "agraphmonitor":
+            var w = 128
+            var h = 64
+            if let s = kv["s"] ?? kv["size"], let d = try? VideoDimensions(parsing: s) {
+                w = d.width
+                h = d.height
+            }
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            let kind: V16AudioAndVisualizers.VisualizerKind =
+                switch name {
+                case "showcwt": .showcwt
+                case "ahistogram": .ahistogram
+                case "abitscope": .abitscope
+                case "showspatial": .showspatial
+                case "a3dscope": .a3dscope
+                case "adrawgraph": .adrawgraph
+                default: .agraphmonitor
+                }
+            return .v16Visualizer(kind: kind, width: w, height: h, fps: fps)
+
+        // v1.6 Adaptive & Multi-Stream Audio
+        case "anlmf":
+            let order = max(2, min(128, Int(kv["order"] ?? "32") ?? 32))
+            let mu = Float(max(0.001, min(1.0, Double(kv["mu"] ?? "0.05") ?? 0.05)))
+            let eps = Float(max(1e-7, Double(kv["eps"] ?? "0.0001") ?? 1e-4))
+            return .anlmf(order: order, mu: mu, eps: eps)
+
+        case "arls":
+            let order = max(2, min(32, Int(kv["order"] ?? "16") ?? 16))
+            let lam = max(0.8, min(1.0, Double(kv["lambda"] ?? "0.995") ?? 0.995))
+            let delta = max(1e-4, Double(kv["delta"] ?? "1.0") ?? 1.0)
+            return .arls(order: order, lambda: lam, delta: delta)
+
+        case "aap":
+            let order = max(2, min(64, Int(kv["order"] ?? "16") ?? 16))
+            let proj = max(1, min(4, Int(kv["projection"] ?? "2") ?? 2))
+            let mu = Float(max(0.001, min(1.0, Double(kv["mu"] ?? "0.1") ?? 0.1)))
+            let eps = Float(max(1e-7, Double(kv["eps"] ?? "0.0001") ?? 1e-4))
+            return .aap(order: order, projection: proj, mu: mu, eps: eps)
+
+        case "acrossover":
+            let raw = kv["split"] ?? positional.first ?? "500"
+            let splits = raw.split(whereSeparator: { $0 == " " || $0 == "|" }).compactMap { Double($0) }
+            return .acrossover(splits: splits.isEmpty ? [500.0] : splits)
+
+        case "headphone": return .headphone
+        case "join":
+            return .join(inputs: max(1, Int(kv["inputs"] ?? "2") ?? 2))
+        case "ainterleave":
+            return .ainterleave(inputs: max(1, Int(kv["nb_inputs"] ?? kv["n"] ?? "2") ?? 2))
+        case "asplit":
+            return .asplit(outputs: max(1, Int(kv["outputs"] ?? positional.first ?? "2") ?? 2))
+        case "aselect":
+            let raw = kv["expr"] ?? kv["e"] ?? positional.first ?? "1"
+            return .aselect(expr: try FilterExpr.parse(raw))
+        case "asegment": return .asegment
+        case "astreamselect":
+            let n = max(1, Int(kv["inputs"] ?? "2") ?? 2)
+            let m = max(0, Int(kv["map"] ?? "0") ?? 0)
+            return .astreamselect(inputs: n, map: m)
+
+        // v1.6 Dual, Triple & N-Stream Video Filters
+        case "haldclut": return .haldclut
+        case "lut2":
+            let raw = kv["c0"] ?? positional.first ?? "(x+y)/2"
+            return .lut2(expr: try FilterExpr.parse(raw))
+        case "multiply":
+            let sc = Double(kv["scale"] ?? "1.0") ?? 1.0
+            let off = Double(kv["offset"] ?? "0.5") ?? 0.5
+            return .multiply(scale: sc, offset: off)
+        case "maskedthreshold":
+            return .maskedthreshold(threshold: max(0, Int(kv["threshold"] ?? "1") ?? 1))
+        case "midequalizer": return .midequalizer
+        case "hysteresis":
+            return .hysteresis(threshold: UInt8(max(0, min(255, Int(kv["threshold"] ?? "128") ?? 128))))
+        case "convolve": return .convolve
+        case "deconvolve": return .deconvolve
+        case "xcorrelate": return .xcorrelate
+        case "varblur":
+            let minR = max(0, Int(kv["min_r"] ?? "0") ?? 0)
+            let maxR = max(minR, Int(kv["max_r"] ?? "4") ?? 4)
+            return .varblur(minR: minR, maxR: maxR)
+        case "morpho":
+            return .morpho(mode: kv["mode"] ?? positional.first ?? "erode")
+        case "framepack":
+            return .framepack(format: kv["format"] ?? positional.first ?? "sbs")
+        case "freezeframes":
+            let f = Int(kv["first"] ?? "0") ?? 0
+            let l = Int(kv["last"] ?? "0") ?? 0
+            let r = Int(kv["replace"] ?? "0") ?? 0
+            return .freezeframes(first: f, last: l, replace: r)
+        case "gainmap": return .gainmap
+        case "identity": return .identity
+        case "vif": return .vif
+        case "ssim360": return .ssim360
+        case "maskedmerge": return .maskedmerge
+        case "maskedclamp":
+            let u = max(0, Int(kv["undershoot"] ?? "0") ?? 0)
+            let o = max(0, Int(kv["overshoot"] ?? "0") ?? 0)
+            return .maskedclamp(undershoot: u, overshoot: o)
+        case "maskedmin": return .maskedmin
+        case "maskedmax": return .maskedmax
+        case "displace":
+            return .displace(edge: kv["edge"] ?? "smear")
+        case "remap": return .remap
+        case "colormap": return .colormap
+        case "mix":
+            let n = max(2, Int(kv["inputs"] ?? "2") ?? 2)
+            let ws = (kv["weights"] ?? "").split(separator: " ").compactMap { Double($0) }
+            return .mix(inputs: n, weights: ws)
+        case "xmedian":
+            let n = max(2, Int(kv["inputs"] ?? "3") ?? 3)
+            let p = max(0.0, min(1.0, Double(kv["percentile"] ?? "0.5") ?? 0.5))
+            return .xmedian(inputs: n, percentile: p)
+        case "guided":
+            let r = max(1, min(6, Int(kv["radius"] ?? "3") ?? 3))
+            let e = max(1e-5, Double(kv["eps"] ?? "0.01") ?? 0.01)
+            return .guided(radius: r, eps: e)
+        case "limitdiff":
+            return .limitdiff(threshold: max(0.0, Double(kv["threshold"] ?? "4.0") ?? 4.0))
+        case "mergeplanes":
+            return .mergeplanes(inputs: max(1, Int(kv["inputs"] ?? "3") ?? 3))
+        case "interleave":
+            return .interleave(inputs: max(2, Int(kv["nb_inputs"] ?? kv["n"] ?? "2") ?? 2))
+        case "bm3d":
+            return .bm3d(sigma: max(0.5, Double(kv["sigma"] ?? "3.0") ?? 3.0))
+        case "fieldmatch": return .fieldmatch
+        case "decimate":
+            return .decimate(cycle: max(2, Int(kv["cycle"] ?? "5") ?? 5))
+        case "signature": return .signature
+        case "split":
+            return .split(outputs: max(1, Int(kv["outputs"] ?? positional.first ?? "2") ?? 2))
+        case "select":
+            let raw = kv["expr"] ?? kv["e"] ?? positional.first ?? "1"
+            return .select(expr: try FilterExpr.parse(raw))
+        case "segment": return .segment
+        case "scale2ref": return .scale2ref
+        case "feedback": return .feedback
+        case "streamselect":
+            let n = max(1, Int(kv["inputs"] ?? "2") ?? 2)
+            let m = max(0, Int(kv["map"] ?? "0") ?? 0)
+            return .streamselect(inputs: n, map: m)
+        case "spectrumsynth": return .spectrumsynth
 
         default:
             if let vf = try? VideoFilter.parseChain(item), !vf.isEmpty {
@@ -1020,6 +1254,132 @@ public enum FilterComplexPipeline {
         func verifyCompleted() throws {}
     }
 
+    private final class V16AudioVisualizerPuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
+        private let kind: V16AudioAndVisualizers.VisualizerKind
+        private let samples: [Float]
+        private let sampleRate: Int
+        private let channels: Int
+        private let totalFrames: Int
+        private var index = 0
+
+        init(
+            kind: V16AudioAndVisualizers.VisualizerKind,
+            samples: [Float],
+            sampleRate: Int,
+            channels: Int,
+            width: Int,
+            height: Int,
+            fps: Double
+        ) {
+            self.kind = kind
+            self.samples = samples
+            self.sampleRate = max(1, sampleRate)
+            self.channels = max(1, channels)
+            self.width = width
+            self.height = height
+            self.fps = max(1.0, fps)
+            let dur = Double(samples.count / max(1, channels)) / Double(max(1, sampleRate))
+            self.totalFrames = max(1, Int((dur * self.fps).rounded()))
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard index < totalFrames else { return nil }
+            let pts = Double(index) / fps
+            let buf = V16AudioAndVisualizers.renderVisualizerFrame(
+                kind: kind, samples: samples, sampleRate: sampleRate, channels: channels,
+                frameIndex: index, fps: fps, width: width, height: height)
+            index += 1
+            return (buf, pts)
+        }
+
+        func verifyCompleted() throws {}
+    }
+
+    private final class GenericMultiVideoPuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
+        private let upstreams: [VideoFramePuller]
+        private let combine:
+            ([vImage.PixelBuffer<vImage.Interleaved8x4>], Int) -> vImage.PixelBuffer<vImage.Interleaved8x4>
+        private var frameIndex = 0
+        private var lastFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>?]
+
+        init(
+            upstreams: [VideoFramePuller],
+            outWidth: Int? = nil,
+            outHeight: Int? = nil,
+            combine:
+                @escaping ([vImage.PixelBuffer<vImage.Interleaved8x4>], Int) ->
+                vImage.PixelBuffer<
+                    vImage.Interleaved8x4
+                >
+        ) {
+            self.upstreams = upstreams
+            self.width = outWidth ?? (upstreams.first?.width ?? 16)
+            self.height = outHeight ?? (upstreams.first?.height ?? 16)
+            self.fps = upstreams.first?.fps ?? 25.0
+            self.combine = combine
+            self.lastFrames = Array(repeating: nil, count: upstreams.count)
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard let firstUp = upstreams.first, let (f0, pts0) = try await firstUp.nextFrame() else {
+                return nil
+            }
+            lastFrames[0] = f0
+            var frames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = [f0]
+            for i in 1..<upstreams.count {
+                if let (fi, _) = try await upstreams[i].nextFrame() {
+                    lastFrames[i] = fi
+                    frames.append(fi)
+                } else if let prev = lastFrames[i] {
+                    frames.append(prev)
+                } else {
+                    frames.append(f0)
+                }
+            }
+            let out = combine(frames, frameIndex)
+            frameIndex += 1
+            return (out, pts0)
+        }
+
+        func verifyCompleted() throws {
+            for up in upstreams { try up.verifyCompleted() }
+        }
+    }
+
+    private final class BufferedVideoListPuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage: Bool
+        private let frames: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)]
+        private var index = 0
+
+        init(frames: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)], width: Int, height: Int, fps: Double) {
+            self.frames = frames
+            self.width = width
+            self.height = height
+            self.fps = fps
+            self.isSingleStaticImage = frames.count == 1
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard index < frames.count else { return nil }
+            let item = frames[index]
+            index += 1
+            return item
+        }
+
+        func verifyCompleted() throws {}
+    }
+
     private final class ConcatVideoPuller: VideoFramePuller {
         private let upstreams: [VideoFramePuller]
         private var currentIndex = 0
@@ -1423,6 +1783,399 @@ public enum FilterComplexPipeline {
                     kind: .showvolume, samples: samples, sampleRate: targetRate, channels: targetChannels,
                     width: w, height: h, fps: fps)
                 lastVideoPad = outPadName
+
+            case .v16Visualizer(let kind, let w, let h, let fps):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = V16AudioVisualizerPuller(
+                    kind: kind, samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: fps)
+                lastVideoPad = outPadName
+
+            case .anlmf(let order, let mu, let eps):
+                let a = try await resolveAudioPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:a")
+                let b = try await resolveAudioPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:a")
+                audioPads[outPadName] = V16AudioAndVisualizers.applyANLMF(
+                    primary: a, reference: b, order: order, mu: mu, eps: eps)
+                lastAudioPad = outPadName
+
+            case .arls(let order, let lam, let delta):
+                let a = try await resolveAudioPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:a")
+                let b = try await resolveAudioPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:a")
+                audioPads[outPadName] = V16AudioAndVisualizers.applyARLS(
+                    primary: a, reference: b, order: order, lambda: lam, delta: delta)
+                lastAudioPad = outPadName
+
+            case .aap(let order, let proj, let mu, let eps):
+                let a = try await resolveAudioPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:a")
+                let b = try await resolveAudioPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:a")
+                audioPads[outPadName] = V16AudioAndVisualizers.applyAAP(
+                    primary: a, reference: b, order: order, projection: proj, mu: mu, eps: eps)
+                lastAudioPad = outPadName
+
+            case .acrossover(let splits):
+                let src = try await resolveAudioPad(node.inputPads.first ?? "0:a")
+                let bands = V16AudioAndVisualizers.applyCrossover(
+                    samples: src, sampleRate: Double(targetRate), channels: targetChannels, splitFrequencies: splits)
+                for (bIdx, band) in bands.enumerated() {
+                    let pad = bIdx < node.outputPads.count ? node.outputPads[bIdx] : "\(outPadName)_\(bIdx)"
+                    audioPads[pad] = band
+                }
+                lastAudioPad = node.outputPads.first ?? "\(outPadName)_0"
+
+            case .headphone:
+                let main = try await resolveAudioPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:a")
+                var hrtfs: [[Float]] = []
+                for idx in 1..<max(2, node.inputPads.count) {
+                    let pad = idx < node.inputPads.count ? node.inputPads[idx] : "1:a"
+                    if let ir = try? await resolveAudioPad(pad) { hrtfs.append(ir) }
+                }
+                audioPads[outPadName] = V16AudioAndVisualizers.applyHeadphoneHRTF(
+                    main: main, hrtfStreams: hrtfs, channels: targetChannels)
+                lastAudioPad = outPadName
+
+            case .join(let n), .ainterleave(let n):
+                var tracks: [[Float]] = []
+                let count = max(1, node.inputPads.isEmpty ? n : node.inputPads.count)
+                for i in 0..<count {
+                    let pad = i < node.inputPads.count ? node.inputPads[i] : "\(i):a"
+                    tracks.append(try await resolveAudioPad(pad))
+                }
+                let maxLen = tracks.map(\.count).max() ?? 0
+                var merged = [Float](repeating: 0, count: maxLen)
+                if case .join = node.op {
+                    let frames = maxLen / max(1, targetChannels)
+                    for f in 0..<frames {
+                        for c in 0..<targetChannels {
+                            let tr = tracks[c % tracks.count]
+                            let idx = f * targetChannels + (c % targetChannels)
+                            merged[f * targetChannels + c] = idx < tr.count ? tr[idx] : 0
+                        }
+                    }
+                } else {
+                    merged = tracks.flatMap { $0 }
+                }
+                audioPads[outPadName] = merged
+                lastAudioPad = outPadName
+
+            case .asplit(let outputs):
+                let src = try await resolveAudioPad(node.inputPads.first ?? "0:a")
+                let count = max(outputs, node.outputPads.count)
+                for i in 0..<count {
+                    let pad = i < node.outputPads.count ? node.outputPads[i] : "\(outPadName)_\(i)"
+                    audioPads[pad] = src
+                }
+                lastAudioPad = node.outputPads.first ?? "\(outPadName)_0"
+
+            case .aselect(let expr):
+                let src = try await resolveAudioPad(node.inputPads.first ?? "0:a")
+                let frames = src.count / max(1, targetChannels)
+                var kept: [Float] = []
+                for f in 0..<frames {
+                    let t = Double(f) / Double(max(1, targetRate))
+                    let ctx = FilterExpr.Context(variables: ["n": Double(f), "t": t, "pts": Double(f)])
+                    if expr.evaluate(in: ctx) != 0 {
+                        let base = f * targetChannels
+                        for c in 0..<targetChannels { kept.append(src[base + c]) }
+                    }
+                }
+                audioPads[outPadName] = kept.isEmpty ? src : kept
+                lastAudioPad = outPadName
+
+            case .asegment:
+                let src = try await resolveAudioPad(node.inputPads.first ?? "0:a")
+                let mid = (src.count / max(1, targetChannels) / 2) * targetChannels
+                let p0 = node.outputPads.count > 0 ? node.outputPads[0] : outPadName
+                let p1 = node.outputPads.count > 1 ? node.outputPads[1] : "\(outPadName)_1"
+                audioPads[p0] = Array(src.prefix(mid))
+                audioPads[p1] = Array(src.dropFirst(mid))
+                lastAudioPad = p0
+
+            case .astreamselect(let n, let mapIdx):
+                let count = max(1, node.inputPads.isEmpty ? n : node.inputPads.count)
+                let chosen = min(count - 1, max(0, mapIdx))
+                let pad = chosen < node.inputPads.count ? node.inputPads[chosen] : "\(chosen):a"
+                audioPads[outPadName] = try await resolveAudioPad(pad)
+                lastAudioPad = outPadName
+
+            case .haldclut, .lut2, .multiply, .maskedthreshold, .midequalizer, .hysteresis,
+                .convolve, .deconvolve, .xcorrelate, .varblur, .morpho, .framepack,
+                .freezeframes, .gainmap, .identity, .vif, .ssim360:
+                let upA = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                let upB = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
+                var outW: Int? = nil
+                var outH: Int? = nil
+                if case .framepack(let fmt) = node.op {
+                    if fmt.lowercased() == "tab" {
+                        outW = upA.width
+                        outH = upA.height * 2
+                    } else {
+                        outW = upA.width * 2
+                        outH = upA.height
+                    }
+                }
+                let capturedOp = node.op
+                videoPads[outPadName] = GenericMultiVideoPuller(
+                    upstreams: [upA, upB], outWidth: outW, outHeight: outH
+                ) { frames, fIdx in
+                    let a = frames[0]
+                    let b = frames[1]
+                    switch capturedOp {
+                    case .haldclut: return V16MultiStreamFilters.applyHaldCLUT(base: a, clut: b)
+                    case .lut2(let expr): return V16MultiStreamFilters.applyLUT2(first: a, second: b, expr: expr)
+                    case .multiply(let sc, let off):
+                        return V16MultiStreamFilters.applyMultiply(first: a, second: b, scale: sc, offset: off)
+                    case .maskedthreshold(let thr):
+                        return V16MultiStreamFilters.applyMaskedThreshold(source: a, reference: b, threshold: thr)
+                    case .midequalizer: return V16MultiStreamFilters.applyMidEqualizer(first: a, second: b)
+                    case .hysteresis(let thr):
+                        return V16MultiStreamFilters.applyHysteresis(base: a, alt: b, threshold: thr)
+                    case .convolve: return V16MultiStreamFilters.applyDual2DFFT(first: a, second: b, mode: "convolve")
+                    case .deconvolve:
+                        return V16MultiStreamFilters.applyDual2DFFT(first: a, second: b, mode: "deconvolve")
+                    case .xcorrelate:
+                        return V16MultiStreamFilters.applyDual2DFFT(first: a, second: b, mode: "xcorrelate")
+                    case .varblur(let lo, let hi):
+                        return V16MultiStreamFilters.applyVarBlur(source: a, radiusMap: b, minR: lo, maxR: hi)
+                    case .morpho(let m):
+                        return V16MultiStreamFilters.applyMorpho(source: a, structure: b, mode: m)
+                    case .framepack(let fmt):
+                        return V16MultiStreamFilters.applyFramePack(left: a, right: b, format: fmt)
+                    case .freezeframes(let first, let last, _):
+                        return (fIdx >= first && fIdx <= last) ? b : a
+                    case .gainmap: return V16MultiStreamFilters.applyGainMap(base: a, alternate: b)
+                    case .identity:
+                        let score = V16MultiStreamFilters.computeIdentity(first: a, second: b)
+                        DiagnosticContext.current.emit(
+                            .info, String(format: "[identity] frame:%d score:%.6f", fIdx, score))
+                        return a
+                    case .vif:
+                        let score = V16MultiStreamFilters.computeVIF(reference: a, distorted: b)
+                        DiagnosticContext.current.emit(.info, String(format: "[vif] frame:%d score:%.6f", fIdx, score))
+                        return a
+                    case .ssim360:
+                        let score = V16MultiStreamFilters.computeSSIM360(first: a, second: b)
+                        DiagnosticContext.current.emit(
+                            .info, String(format: "[ssim360] frame:%d ssim:%.6f", fIdx, score))
+                        return a
+                    default: return a
+                    }
+                }
+                lastVideoPad = outPadName
+
+            case .maskedmerge, .maskedclamp, .maskedmin, .maskedmax, .displace, .remap, .colormap:
+                let up0 = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                let up1 = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
+                let up2 = try await resolveVideoPad(node.inputPads.count > 2 ? node.inputPads[2] : "2:v")
+                let capturedOp = node.op
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: [up0, up1, up2]) { frames, _ in
+                    switch capturedOp {
+                    case .maskedmerge:
+                        return V16MultiStreamFilters.applyMaskedMerge(
+                            base: frames[0], overlay: frames[1], mask: frames[2])
+                    case .maskedclamp(let u, let o):
+                        return V16MultiStreamFilters.applyMaskedClamp(
+                            base: frames[0], dark: frames[1], bright: frames[2], undershoot: u, overshoot: o)
+                    case .maskedmin:
+                        return V16MultiStreamFilters.applyMaskedMinMax(
+                            source: frames[0], f1: frames[1], f2: frames[2], pickMax: false)
+                    case .maskedmax:
+                        return V16MultiStreamFilters.applyMaskedMinMax(
+                            source: frames[0], f1: frames[1], f2: frames[2], pickMax: true)
+                    case .displace(let edge):
+                        return V16MultiStreamFilters.applyDisplace(
+                            source: frames[0], xMap: frames[1], yMap: frames[2], edgeMode: edge)
+                    case .remap:
+                        return V16MultiStreamFilters.applyRemap(source: frames[0], xMap: frames[1], yMap: frames[2])
+                    default:
+                        return V16MultiStreamFilters.applyColorMap(
+                            source: frames[0], srcPalette: frames[1], dstPalette: frames[2])
+                    }
+                }
+                lastVideoPad = outPadName
+
+            case .mix(let n, let weights):
+                let count = max(2, node.inputPads.isEmpty ? n : node.inputPads.count)
+                var ups: [VideoFramePuller] = []
+                for i in 0..<count {
+                    ups.append(try await resolveVideoPad(i < node.inputPads.count ? node.inputPads[i] : "\(i):v"))
+                }
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: ups) { frames, _ in
+                    V16MultiStreamFilters.applyMix(frames: frames, weights: weights)
+                }
+                lastVideoPad = outPadName
+
+            case .xmedian(let n, let p):
+                let count = max(2, node.inputPads.isEmpty ? n : node.inputPads.count)
+                var ups: [VideoFramePuller] = []
+                for i in 0..<count {
+                    ups.append(try await resolveVideoPad(i < node.inputPads.count ? node.inputPads[i] : "\(i):v"))
+                }
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: ups) { frames, _ in
+                    V16MultiStreamFilters.applyXMedian(frames: frames, percentile: p)
+                }
+                lastVideoPad = outPadName
+
+            case .guided(let r, let e):
+                let up0 = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                var ups: [VideoFramePuller] = [up0]
+                if node.inputPads.count > 1 {
+                    ups.append(try await resolveVideoPad(node.inputPads[1]))
+                }
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: ups) { frames, _ in
+                    V16MultiStreamFilters.applyGuidedFilter(
+                        source: frames[0], guide: frames.count > 1 ? frames[1] : nil, radius: r, eps: e)
+                }
+                lastVideoPad = outPadName
+
+            case .limitdiff(let thr):
+                let up0 = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                let up1 = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: [up0, up1]) { frames, _ in
+                    V16MultiStreamFilters.applyLimitDiff(source: frames[0], reference: frames[1], threshold: thr)
+                }
+                lastVideoPad = outPadName
+
+            case .mergeplanes(let n):
+                let count = max(1, node.inputPads.isEmpty ? n : node.inputPads.count)
+                var ups: [VideoFramePuller] = []
+                for i in 0..<count {
+                    ups.append(try await resolveVideoPad(i < node.inputPads.count ? node.inputPads[i] : "\(i):v"))
+                }
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: ups) { frames, _ in
+                    V16MultiStreamFilters.applyMergePlanes(frames: frames)
+                }
+                lastVideoPad = outPadName
+
+            case .interleave(let n):
+                let count = max(2, node.inputPads.isEmpty ? n : node.inputPads.count)
+                var ups: [VideoFramePuller] = []
+                for i in 0..<count {
+                    ups.append(try await resolveVideoPad(i < node.inputPads.count ? node.inputPads[i] : "\(i):v"))
+                }
+                videoPads[outPadName] = ConcatVideoPuller(upstreams: ups)
+                lastVideoPad = outPadName
+
+            case .bm3d(let sigma):
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: [up0]) { frames, _ in
+                    V16MultiStreamFilters.applyBM3D(source: frames[0], sigma: sigma)
+                }
+                lastVideoPad = outPadName
+
+            case .fieldmatch:
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: [up0]) { frames, _ in
+                    V16BroadcastVideoFilters.applyESTDIF(frames[0])
+                }
+                lastVideoPad = outPadName
+
+            case .decimate(let cycle):
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                var kept: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+                var idx = 0
+                while let frame = try await up0.nextFrame() {
+                    if idx % cycle != cycle - 1 { kept.append(frame) }
+                    idx += 1
+                }
+                videoPads[outPadName] = BufferedVideoListPuller(
+                    frames: kept, width: up0.width, height: up0.height, fps: up0.fps)
+                lastVideoPad = outPadName
+
+            case .signature:
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                videoPads[outPadName] = GenericMultiVideoPuller(upstreams: [up0]) { frames, fIdx in
+                    _ = V16MultiStreamFilters.computeVideoSignature(frames[0], frameIndex: fIdx)
+                    return frames[0]
+                }
+                lastVideoPad = outPadName
+
+            case .split(let outputs):
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                var allFrames: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+                while let f = try await up0.nextFrame() { allFrames.append(f) }
+                let count = max(outputs, node.outputPads.count)
+                for i in 0..<count {
+                    let pad = i < node.outputPads.count ? node.outputPads[i] : "\(outPadName)_\(i)"
+                    videoPads[pad] = BufferedVideoListPuller(
+                        frames: allFrames, width: up0.width, height: up0.height, fps: up0.fps)
+                }
+                lastVideoPad = node.outputPads.first ?? "\(outPadName)_0"
+
+            case .select(let expr):
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                var kept: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+                var idx = 0
+                while let (buf, pts) = try await up0.nextFrame() {
+                    let ctx = FilterExpr.Context(variables: ["n": Double(idx), "t": pts, "pts": pts])
+                    if expr.evaluate(in: ctx) != 0 { kept.append((buf, pts)) }
+                    idx += 1
+                }
+                videoPads[outPadName] = BufferedVideoListPuller(
+                    frames: kept, width: up0.width, height: up0.height, fps: up0.fps)
+                lastVideoPad = outPadName
+
+            case .segment:
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                var allFrames: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+                while let f = try await up0.nextFrame() { allFrames.append(f) }
+                let mid = allFrames.count / 2
+                let p0 = node.outputPads.count > 0 ? node.outputPads[0] : outPadName
+                let p1 = node.outputPads.count > 1 ? node.outputPads[1] : "\(outPadName)_1"
+                videoPads[p0] = BufferedVideoListPuller(
+                    frames: Array(allFrames.prefix(max(1, mid))), width: up0.width, height: up0.height, fps: up0.fps)
+                videoPads[p1] = BufferedVideoListPuller(
+                    frames: Array(allFrames.dropFirst(mid)), width: up0.width, height: up0.height, fps: up0.fps)
+                lastVideoPad = p0
+
+            case .scale2ref:
+                let mainUp = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                let refUp = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
+                let refW = refUp.width
+                let refH = refUp.height
+                var refFrames: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+                while let f = try await refUp.nextFrame() { refFrames.append(f) }
+                let scaledMain = GenericMultiVideoPuller(upstreams: [mainUp], outWidth: refW, outHeight: refH) {
+                    frames, _ in
+                    let dst = vImage.PixelBuffer<vImage.Interleaved8x4>(width: refW, height: refH)
+                    frames[0].scale(destination: dst)
+                    return dst
+                }
+                let p0 = node.outputPads.count > 0 ? node.outputPads[0] : outPadName
+                let p1 = node.outputPads.count > 1 ? node.outputPads[1] : "\(outPadName)_ref"
+                videoPads[p0] = scaledMain
+                videoPads[p1] = BufferedVideoListPuller(
+                    frames: refFrames, width: refW, height: refH, fps: refUp.fps)
+                lastVideoPad = p0
+
+            case .feedback:
+                let up0 = try await resolveVideoPad(node.inputPads.first ?? "0:v")
+                let p0 = node.outputPads.count > 0 ? node.outputPads[0] : outPadName
+                videoPads[p0] = up0
+                lastVideoPad = p0
+
+            case .streamselect(let n, let mapIdx):
+                let count = max(1, node.inputPads.isEmpty ? n : node.inputPads.count)
+                let chosen = min(count - 1, max(0, mapIdx))
+                let pad = chosen < node.inputPads.count ? node.inputPads[chosen] : "\(chosen):v"
+                videoPads[outPadName] = try await resolveVideoPad(pad)
+                lastVideoPad = outPadName
+
+            case .spectrumsynth:
+                let magUp = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
+                let phaseUp = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
+                var magFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+                var phaseFrames: [vImage.PixelBuffer<vImage.Interleaved8x4>] = []
+                while let (m, _) = try await magUp.nextFrame() { magFrames.append(m) }
+                while let (p, _) = try await phaseUp.nextFrame() { phaseFrames.append(p) }
+                let mono = V16MultiStreamFilters.synthesizeSpectrumToAudio(
+                    magnitudeFrames: magFrames, phaseFrames: phaseFrames, sampleRate: targetRate)
+                var interleaved = [Float](repeating: 0, count: mono.count * targetChannels)
+                for f in 0..<mono.count {
+                    for c in 0..<targetChannels { interleaved[f * targetChannels + c] = mono[f] }
+                }
+                audioPads[outPadName] = interleaved
+                lastAudioPad = outPadName
             }
         }
 

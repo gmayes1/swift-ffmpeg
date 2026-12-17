@@ -152,7 +152,8 @@ public enum AudioPipeline {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                     .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
                     .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
-                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
+                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d),
+                    .afireqsrc(_, let r, let c, let d):
                     (r, c, d)
                 default: (44_100, 1, 5.0)
                 }
@@ -501,7 +502,8 @@ public enum AudioPipeline {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                     .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
                     .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
-                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
+                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d),
+                    .afireqsrc(_, let r, let c, let d):
                     (r, c, d)
                 default: throw FFmpegError.mediaFailure("lavfi source '\(input.path)' is not audio.")
                 }

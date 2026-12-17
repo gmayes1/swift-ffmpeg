@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.5.0"
+    public static let version = "1.6.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -862,6 +862,271 @@ public enum Capabilities {
         .init(name: "xstack", signature: "N->V", description: "Stack video inputs into custom layout."),
         .init(name: "yaepblur", signature: "V->V", description: "Yet another edge preserving blur filter."),
         .init(name: "zoompan", signature: "V->V", description: "Apply Zoom & Pan effect via Accelerate vImage."),
+        // v1.6 Apple Silicon Creator, Broadcast, Scope, Visualizer & Multi-Stream Filters
+        .init(name: "a3dscope", signature: "A->V", description: "Convert input audio to 3d scope video output."),
+        .init(name: "aap", signature: "AA->A", description: "Apply Affine Projection algorithm to first audio stream."),
+        .init(name: "abench", signature: "A->A", description: "Benchmark part of a filtergraph."),
+        .init(
+            name: "abitscope", signature: "A->V", description: "Convert input audio to audio bit scope video output."),
+        .init(
+            name: "abuffer", signature: "|->A",
+            description: "Buffer audio frames, and make them accessible to the filterchain."),
+        .init(
+            name: "abuffersink", signature: "A->|",
+            description: "Buffer audio frames, and make them available to the end of the filter graph."),
+        .init(name: "acrossover", signature: "A->N", description: "Split audio into per-bands streams."),
+        .init(name: "acue", signature: "A->A", description: "Delay filtering to match a cue."),
+        .init(name: "addroi", signature: "V->V", description: "Add region of interest to frame."),
+        .init(name: "adrawgraph", signature: "A->V", description: "Draw a graph using input audio metadata."),
+        .init(name: "adynamicequalizer", signature: "A->A", description: "Apply Dynamic Equalization of input audio."),
+        .init(
+            name: "afftfilt", signature: "A->A",
+            description: "Apply arbitrary expressions to samples in frequency domain."),
+        .init(
+            name: "afireqsrc", signature: "|->A",
+            description: "Generate a FIR equalizer coefficients audio stream."),
+        .init(name: "afwtdn", signature: "A->A", description: "Denoise audio stream using Wavelets."),
+        .init(name: "agraphmonitor", signature: "A->V", description: "Show various filtergraph stats."),
+        .init(name: "ahistogram", signature: "A->V", description: "Convert input audio to histogram video output."),
+        .init(
+            name: "aiir", signature: "A->N",
+            description: "Apply Infinite Impulse Response filter with supplied coefficients."),
+        .init(name: "ainterleave", signature: "N->A", description: "Temporally interleave audio inputs."),
+        .init(name: "alatency", signature: "A->A", description: "Report audio filtering latency."),
+        .init(name: "ametadata", signature: "A->A", description: "Manipulate audio frame metadata."),
+        .init(name: "amovie", signature: "|->N", description: "Read audio from a movie source."),
+        .init(
+            name: "anequalizer", signature: "A->N",
+            description: "Apply high-order audio parametric multi band equalizer."),
+        .init(
+            name: "anlmf", signature: "AA->A",
+            description: "Apply Normalized Least-Mean-Fourth algorithm to first audio stream."),
+        .init(name: "aperms", signature: "A->A", description: "Set permissions for the output audio frame."),
+        .init(name: "arealtime", signature: "A->A", description: "Slow down filtering to match realtime."),
+        .init(
+            name: "arls", signature: "AA->A",
+            description: "Apply Recursive Least Squares algorithm to first audio stream."),
+        .init(name: "asegment", signature: "A->N", description: "Segment audio stream."),
+        .init(name: "aselect", signature: "A->N", description: "Select audio frames to pass in output."),
+        .init(name: "asidedata", signature: "A->A", description: "Manipulate audio frame side data."),
+        .init(name: "asplit", signature: "A->N", description: "Pass on the audio input to N audio outputs."),
+        .init(name: "astreamselect", signature: "N->N", description: "Select audio streams."),
+        .init(
+            name: "avectorscope", signature: "A->V", description: "Convert input audio to vectorscope video output."),
+        .init(name: "avsynctest", signature: "|->AV", description: "Generate an Audio Video Sync Test."),
+        .init(name: "backgroundkey", signature: "V->V", description: "Turns a static background into transparency."),
+        .init(name: "bench", signature: "V->V", description: "Benchmark part of a filtergraph."),
+        .init(name: "bitplanenoise", signature: "V->V", description: "Measure bit plane noise."),
+        .init(name: "blackframe", signature: "V->V", description: "Detect frames that are (almost) black."),
+        .init(name: "blockdetect", signature: "V->V", description: "Blockdetect filter."),
+        .init(name: "bm3d", signature: "N->V", description: "Block-Matching 3D denoiser."),
+        .init(
+            name: "buffer", signature: "|->V",
+            description: "Buffer video frames, and make them accessible to the filterchain."),
+        .init(
+            name: "buffersink", signature: "V->|",
+            description: "Buffer video frames, and make them available to the end of the filter graph."),
+        .init(name: "ciescope", signature: "V->V", description: "Video CIE scope."),
+        .init(name: "colordetect", signature: "V->V", description: "Detect video color properties."),
+        .init(name: "colormap", signature: "VVV->V", description: "Apply custom Color Maps to video stream."),
+        .init(name: "colormatrix", signature: "V->V", description: "Convert color matrix."),
+        .init(name: "colorspace", signature: "V->V", description: "Convert between colorspaces."),
+        .init(
+            name: "convolve", signature: "VV->V", description: "Convolve first video stream with second video stream."),
+        .init(name: "cover_rect", signature: "V->V", description: "Find and cover a user specified object."),
+        .init(name: "cue", signature: "V->V", description: "Delay filtering to match a cue."),
+        .init(name: "datascope", signature: "V->V", description: "Video data analysis."),
+        .init(name: "dctdnoiz", signature: "V->V", description: "Denoise frames using 2D DCT via vDSP."),
+        .init(name: "decimate", signature: "N->V", description: "Decimate frames (post field matching filter)."),
+        .init(
+            name: "deconvolve", signature: "VV->V",
+            description: "Deconvolve first video stream with second video stream."),
+        .init(name: "dedot", signature: "V->V", description: "Reduce cross-luminance and cross-color."),
+        .init(name: "dejudder", signature: "V->V", description: "Remove judder produced by pullup."),
+        .init(name: "deshake", signature: "V->V", description: "Stabilize shaky video."),
+        .init(name: "detelecine", signature: "V->V", description: "Apply an inverse telecine pattern."),
+        .init(name: "displace", signature: "VVV->V", description: "Displace pixels."),
+        .init(
+            name: "doubleweave", signature: "V->V",
+            description: "Weave input video fields into double number of frames."),
+        .init(name: "drawgraph", signature: "V->V", description: "Draw a graph using input video metadata."),
+        .init(name: "elbg", signature: "V->V", description: "Apply posterize effect, using the ELBG algorithm."),
+        .init(name: "estdif", signature: "V->V", description: "Apply Edge Slope Tracing deinterlace."),
+        .init(name: "feedback", signature: "VV->VV", description: "Apply feedback video filter."),
+        .init(name: "fftdnoiz", signature: "V->V", description: "Denoise frames using FFT via vDSP."),
+        .init(
+            name: "fftfilt", signature: "V->V",
+            description: "Apply arbitrary expressions to pixels in frequency domain."),
+        .init(name: "field", signature: "V->V", description: "Extract a field from the input video."),
+        .init(name: "fieldmatch", signature: "N->V", description: "Field matching for inverse telecine."),
+        .init(name: "fieldorder", signature: "V->V", description: "Set the field order."),
+        .init(name: "find_rect", signature: "V->V", description: "Find a user specified object."),
+        .init(name: "floodfill", signature: "V->V", description: "Fill area with same color with another color."),
+        .init(name: "framepack", signature: "VV->V", description: "Generate a frame packed stereoscopic video."),
+        .init(
+            name: "framerate", signature: "V->V",
+            description: "Upsamples or downsamples progressive source between frame rates."),
+        .init(name: "framestep", signature: "V->V", description: "Select one frame every N frames."),
+        .init(name: "freezedetect", signature: "V->V", description: "Detects frozen video input."),
+        .init(name: "freezeframes", signature: "VV->V", description: "Freeze video frames."),
+        .init(name: "fspp", signature: "V->V", description: "Apply Fast Simple Post-processing filter."),
+        .init(name: "gainmap", signature: "VV->V", description: "Generate a gain map from a base/alternate pair."),
+        .init(name: "gradfun", signature: "V->V", description: "Debands video quickly using gradients."),
+        .init(name: "graphmonitor", signature: "V->V", description: "Show various filtergraph stats."),
+        .init(
+            name: "greyedge", signature: "V->V", description: "Estimates scene illumination by grey edge assumption."),
+        .init(name: "guided", signature: "N->V", description: "Apply Guided filter."),
+        .init(name: "haldclut", signature: "VV->V", description: "Adjust colors using a Hald CLUT."),
+        .init(
+            name: "headphone", signature: "N->A",
+            description: "Apply headphone binaural spatialization with HRTFs in additional streams."),
+        .init(
+            name: "hqx", signature: "V->V",
+            description: "Scale the input by 2, 3 or 4 using the hq*x magnification algorithm."),
+        .init(name: "hsvhold", signature: "V->V", description: "Turns a certain HSV range into gray."),
+        .init(name: "hsvkey", signature: "V->V", description: "Turns a certain HSV range into transparency."),
+        .init(name: "huesaturation", signature: "V->V", description: "Apply hue-saturation-intensity adjustments."),
+        .init(name: "hwdownload", signature: "V->V", description: "Download a hardware frame to a normal frame."),
+        .init(name: "hwmap", signature: "V->V", description: "Map hardware frames."),
+        .init(name: "hwupload", signature: "V->V", description: "Upload a normal frame to a hardware frame."),
+        .init(
+            name: "hysteresis", signature: "VV->V",
+            description: "Grow first stream into second stream by connecting components."),
+        .init(name: "identity", signature: "VV->V", description: "Calculate the Identity between two video streams."),
+        .init(name: "idet", signature: "V->V", description: "Interlace detect Filter."),
+        .init(name: "il", signature: "V->V", description: "Deinterleave or interleave fields."),
+        .init(name: "interlace", signature: "V->V", description: "Convert progressive video into interlaced."),
+        .init(name: "interleave", signature: "N->V", description: "Temporally interleave video inputs."),
+        .init(name: "join", signature: "N->A", description: "Join multiple audio streams into multi-channel output."),
+        .init(name: "kerndeint", signature: "V->V", description: "Apply kernel deinterlacing to the input."),
+        .init(name: "lagfun", signature: "V->V", description: "Slowly update darker pixels."),
+        .init(name: "latency", signature: "V->V", description: "Report video filtering latency."),
+        .init(
+            name: "latticepal", signature: "V->V",
+            description: "Convert RGB to PAL8 using a per-frame FCC lattice palette."),
+        .init(name: "limitdiff", signature: "N->V", description: "Apply filtering with limiting difference."),
+        .init(name: "loop", signature: "V->V", description: "Loop video frames."),
+        .init(name: "lut1d", signature: "V->V", description: "Adjust colors using a 1D LUT via vImage."),
+        .init(name: "lut2", signature: "VV->V", description: "Compute and apply a lookup table from two video inputs."),
+        .init(
+            name: "maskedclamp", signature: "VVV->V",
+            description: "Clamp first stream with second stream and third stream."),
+        .init(
+            name: "maskedmax", signature: "VVV->V",
+            description: "Apply filtering with maximum difference of two streams."),
+        .init(
+            name: "maskedmerge", signature: "VVV->V",
+            description: "Merge first stream with second stream using third stream as mask."),
+        .init(
+            name: "maskedmin", signature: "VVV->V",
+            description: "Apply filtering with minimum difference of two streams."),
+        .init(
+            name: "maskedthreshold", signature: "VV->V",
+            description: "Pick pixels comparing absolute difference of two streams with threshold."),
+        .init(name: "maskfun", signature: "V->V", description: "Create Mask."),
+        .init(name: "mcdeint", signature: "V->V", description: "Apply motion compensating deinterlacing."),
+        .init(name: "mergeplanes", signature: "N->V", description: "Merge planes."),
+        .init(name: "mestimate", signature: "V->V", description: "Generate motion vectors."),
+        .init(name: "metadata", signature: "V->V", description: "Manipulate video frame metadata."),
+        .init(name: "midequalizer", signature: "VV->V", description: "Apply Midway Equalization."),
+        .init(
+            name: "minterpolate", signature: "V->V", description: "Frame rate conversion using Motion Interpolation."),
+        .init(name: "mix", signature: "N->V", description: "Mix video inputs."),
+        .init(name: "morpho", signature: "VV->V", description: "Apply Morphological filter."),
+        .init(name: "movie", signature: "|->N", description: "Read from a movie source."),
+        .init(name: "mpdecimate", signature: "V->V", description: "Remove near-duplicate frames."),
+        .init(
+            name: "multiply", signature: "VV->V", description: "Multiply first video stream with second video stream."),
+        .init(name: "nlmeans", signature: "V->V", description: "Non-local means denoiser."),
+        .init(
+            name: "noformat", signature: "V->V",
+            description: "Force filtergraph not to use specified pixel formats for the next filter."),
+        .init(name: "oscilloscope", signature: "V->V", description: "2D Video Oscilloscope."),
+        .init(name: "owdenoise", signature: "V->V", description: "Denoise using wavelets."),
+        .init(name: "perms", signature: "V->V", description: "Set permissions for the output video frame."),
+        .init(name: "phase", signature: "V->V", description: "Phase shift fields."),
+        .init(
+            name: "photosensitivity", signature: "V->V",
+            description: "Filter out photosensitive epilepsy seizure-inducing flashes."),
+        .init(name: "pixdesctest", signature: "V->V", description: "Test pixel format definitions."),
+        .init(name: "pixscope", signature: "V->V", description: "Pixel data analysis."),
+        .init(name: "pp7", signature: "V->V", description: "Apply Postprocessing 7 filter."),
+        .init(
+            name: "premultiply_dynamic", signature: "V->V",
+            description: "Premultiply or unpremultiply an image in-place."),
+        .init(name: "pullup", signature: "V->V", description: "Pullup from field sequence to frames."),
+        .init(name: "random", signature: "V->V", description: "Return random frames."),
+        .init(
+            name: "readeia608", signature: "V->V",
+            description: "Read EIA-608 Closed Caption codes from input video and write to frame metadata."),
+        .init(
+            name: "readvitc", signature: "V->V",
+            description: "Read vertical interval timecode and write it to frame metadata."),
+        .init(name: "realtime", signature: "V->V", description: "Slow down filtering to match realtime."),
+        .init(name: "remap", signature: "VVV->V", description: "Remap pixels."),
+        .init(name: "removegrain", signature: "V->V", description: "Remove grain."),
+        .init(name: "removelogo", signature: "V->V", description: "Remove a TV logo based on a mask image."),
+        .init(
+            name: "repeatfields", signature: "V->V", description: "Hard repeat fields based on MPEG repeat field flag."),
+        .init(name: "sab", signature: "V->V", description: "Apply shape adaptive blur."),
+        .init(name: "scale2ref", signature: "VV->VV", description: "Scale input video size to match reference."),
+        .init(name: "scale_vt", signature: "V->V", description: "Scale VideoToolbox/Apple Silicon frames."),
+        .init(name: "scdet", signature: "V->V", description: "Detect video scene change."),
+        .init(name: "segment", signature: "V->N", description: "Segment video stream."),
+        .init(name: "select", signature: "V->N", description: "Select video frames to pass in output."),
+        .init(
+            name: "selectivecolor", signature: "V->V", description: "Apply CMYK adjustments to specific color ranges."),
+        .init(name: "setfield", signature: "V->V", description: "Force field for the output video frame."),
+        .init(
+            name: "setparams", signature: "V->V",
+            description: "Force field, or color property for the output video frame."),
+        .init(name: "setrange", signature: "V->V", description: "Force color range for the output video frame."),
+        .init(name: "settb", signature: "V->V", description: "Set timebase for the video output link."),
+        .init(name: "shear", signature: "V->V", description: "Shear transform the input image via vImage."),
+        .init(name: "showcqt", signature: "A->V", description: "Convert input audio to a CQT spectrum video output."),
+        .init(name: "showcwt", signature: "A->V", description: "Convert input audio to a CWT spectrum video output."),
+        .init(name: "showfreqs", signature: "A->V", description: "Convert input audio to a frequencies video output."),
+        .init(name: "showpalette", signature: "V->V", description: "Display frame palette."),
+        .init(name: "showspatial", signature: "A->V", description: "Convert input audio to a spatial video output."),
+        .init(name: "shuffleframes", signature: "V->V", description: "Shuffle video frames."),
+        .init(name: "shufflepixels", signature: "V->V", description: "Shuffle video pixels."),
+        .init(name: "sidedata", signature: "V->V", description: "Manipulate video frame side data."),
+        .init(name: "signature", signature: "N->V", description: "Calculate the MPEG-7 video signature."),
+        .init(
+            name: "siti", signature: "V->V",
+            description: "Calculate spatial information (SI) and temporal information (TI)."),
+        .init(
+            name: "smartblur", signature: "V->V", description: "Blur the input video without impacting the outlines."),
+        .init(name: "spectrumsynth", signature: "VV->A", description: "Convert input spectrum videos to audio output."),
+        .init(name: "split", signature: "V->N", description: "Pass on the input to N video outputs."),
+        .init(name: "spp", signature: "V->V", description: "Apply a simple post processing filter."),
+        .init(name: "ssim360", signature: "VV->V", description: "Calculate the SSIM between two 360 video streams."),
+        .init(name: "streamselect", signature: "N->N", description: "Select video streams."),
+        .init(name: "telecine", signature: "V->V", description: "Apply a telecine pattern."),
+        .init(name: "thistogram", signature: "V->V", description: "Compute and draw a temporal histogram."),
+        .init(name: "thumbnail", signature: "V->V", description: "Select the most representative frame in a sequence."),
+        .init(name: "tiltandshift", signature: "V->V", description: "Generate a tilt-and-shift'd video."),
+        .init(name: "tinterlace", signature: "V->V", description: "Perform temporal field interlacing."),
+        .init(
+            name: "tlut2", signature: "V->V",
+            description: "Compute and apply a lookup table from two successive frames."),
+        .init(name: "tmidequalizer", signature: "V->V", description: "Apply Temporal Midway Equalization."),
+        .init(name: "transpose_vt", signature: "V->V", description: "Transpose VideoToolbox/Apple Silicon frames."),
+        .init(name: "untile", signature: "V->V", description: "Untile a frame into a sequence of frames."),
+        .init(name: "uspp", signature: "V->V", description: "Apply Ultra Simple / Slow Post-processing filter."),
+        .init(name: "vaguedenoiser", signature: "V->V", description: "Apply a Wavelet based Denoiser."),
+        .init(name: "varblur", signature: "VV->V", description: "Apply Variable Blur filter."),
+        .init(name: "vfrdet", signature: "V->V", description: "Variable frame rate detect filter."),
+        .init(name: "vif", signature: "VV->V", description: "Calculate the VIF between two video streams."),
+        .init(name: "vmafmotion", signature: "V->V", description: "Calculate the VMAF Motion score."),
+        .init(name: "w3fdif", signature: "V->V", description: "Apply Martin Weston three field deinterlace."),
+        .init(
+            name: "xcorrelate", signature: "VV->V",
+            description: "Cross-correlate first video stream with second video stream."),
+        .init(name: "xmedian", signature: "N->V", description: "Pick median pixels from several video inputs."),
+        .init(
+            name: "yadif_videotoolbox", signature: "V->V",
+            description: "YADIF for VideoToolbox/Apple Silicon frames."),
     ]
 
     public static func renderVersion(toolName: String) -> String {
@@ -934,7 +1199,9 @@ public enum Capabilities {
             "  ------",
         ]
         for filter in filters {
-            let paddedName = filter.name.padding(toLength: 17, withPad: " ", startingAt: 0)
+            let paddedName =
+                filter.name.count >= 17
+                ? filter.name : filter.name.padding(toLength: 17, withPad: " ", startingAt: 0)
             let paddedSig = filter.signature.padding(toLength: 10, withPad: " ", startingAt: 0)
             lines.append(" ... \(paddedName) \(paddedSig) \(filter.description)")
         }

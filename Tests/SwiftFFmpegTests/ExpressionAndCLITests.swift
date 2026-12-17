@@ -111,7 +111,7 @@ struct ExpressionAndCLITests {
 
     @Test("Capabilities normalizes format aliases and reports accurate version")
     func capabilitiesTruthfulness() {
-        #expect(Capabilities.version == "1.5.0")
+        #expect(Capabilities.version == "1.6.0")
         #expect(Capabilities.normalizeFormatAlias("mkv") == "matroska")
         #expect(Capabilities.normalizeFormatAlias("ts") == "mpegts")
         #expect(Capabilities.normalizeFormatAlias("m3u8") == "hls")
