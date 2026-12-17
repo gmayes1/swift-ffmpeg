@@ -75,8 +75,15 @@ struct CapabilitiesAuditAndWiringTests {
         for p in ProtocolIO.supportedOutputProtocols {
             #expect(renderedProtocols.contains("  \(p)"))
         }
-        // Unimplemented protocols must not be advertised
-        for fake in ["mmsh", "mmst", "rtmpt", "rtmpe", "rtmpts", "dtls"] {
+        // All v1.5 native protocols are implemented and wired end-to-end
+        for wired in [
+            "mmsh", "mmst", "rtmp", "rtmps", "rtmpt", "rtmpts", "rtmpe", "rtmpte",
+            "ffrtmphttp", "ffrtmpcrypt", "dtls", "udplite", "shared",
+        ] {
+            #expect(renderedProtocols.contains("  \(wired)"))
+        }
+        // Unimplemented or external C-wrapper protocols must not be advertised
+        for fake in ["libcurl", "sctp", "srt", "librist"] {
             #expect(!renderedProtocols.contains("  \(fake)\n"))
         }
     }

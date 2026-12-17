@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.4.0"
+    public static let version = "1.5.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 

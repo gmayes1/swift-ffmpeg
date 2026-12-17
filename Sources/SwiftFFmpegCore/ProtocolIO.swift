@@ -2,8 +2,10 @@ import Foundation
 
 /// End-to-end protocol URI resolver and output dispatcher for CLI inputs and outputs.
 /// Wires `file://`, `data:`, `subfile:`, `concat:`, `concatf:`, `cache:`, `async:`, `fd:`,
-/// `ipfs://`, `ipns://`, `tee:`, `md5:`, `sha256:`, `crypto:`, `unix:`, `tls:`, `srtp:`,
-/// `ftp:`, `httpproxy:`, `gopher:`, `gophers:`, `prompeg:`, and `icecast:` directly into
+/// `ipfs://`, `ipns://`, `tee:`, `md5:`, `sha256:`, `crypto:`, `unix:`, `tls:`, `dtls:`,
+/// `srtp:`, `ftp:`, `http:`, `https:`, `httpproxy:`, `gopher:`, `gophers:`, `prompeg:`,
+/// `icecast:`, `rtmp:`, `rtmps:`, `rtmpt:`, `rtmpts:`, `rtmpe:`, `rtmpte:`, `ffrtmphttp:`,
+/// `ffrtmpcrypt:`, `udplite:`, `mmsh:`, `mmst:`, and `shared:` directly into
 /// `TranscodePipeline` and `MediaProbe`.
 public enum ProtocolIO {
 
@@ -19,15 +21,19 @@ public enum ProtocolIO {
     }
 
     public static let supportedInputProtocols: [String] = [
-        "async", "cache", "concat", "concatf", "crypto", "data", "fd",
-        "file", "ftp", "gopher", "gophers", "http", "httpproxy", "https",
-        "ipfs", "ipns", "pipe", "rtp", "rtsp", "srtp", "subfile",
-        "tcp", "tls", "udp", "unix",
+        "async", "cache", "concat", "concatf", "crypto", "data", "dtls", "fd",
+        "ffrtmpcrypt", "ffrtmphttp", "file", "ftp", "gopher", "gophers",
+        "http", "httpproxy", "https", "ipfs", "ipns", "mmsh", "mmst", "pipe",
+        "rtmp", "rtmpe", "rtmps", "rtmpt", "rtmpte", "rtmpts", "rtp", "rtsp",
+        "shared", "srtp", "subfile", "tcp", "tls", "udp", "udplite", "unix",
     ]
 
     public static let supportedOutputProtocols: [String] = [
-        "crypto", "fd", "file", "ftp", "icecast", "md5", "pipe", "prompeg",
-        "rtp", "sha256", "srtp", "tcp", "tee", "tls", "udp", "unix",
+        "crypto", "dtls", "fd", "ffrtmpcrypt", "ffrtmphttp", "file", "ftp",
+        "gopher", "gophers", "http", "httpproxy", "https", "icecast", "md5",
+        "pipe", "prompeg", "rtmp", "rtmpe", "rtmps", "rtmpt", "rtmpte",
+        "rtmpts", "rtp", "sha256", "srtp", "tcp", "tee", "tls", "udp",
+        "udplite", "unix",
     ]
 
     /// Resolves a protocol-prefixed input URI to a local path or HTTP(S) URL.
@@ -158,6 +164,41 @@ public enum ProtocolIO {
             return try stageTempBytes(data, filename: "gophers_input.\(ext)")
         }
 
+        if RTMPProtocol.detectScheme(rawPath) != nil {
+            let data = try await RTMPProtocol.readRTMP(uri: rawPath)
+            return try stageTempBytes(data, filename: "rtmp_input.flv")
+        }
+
+        if rawPath.hasPrefix("dtls://") {
+            let data = try await V15StreamingAndCacheProtocols.readDTLS(uri: rawPath)
+            let ext = PipeInputSpooler.sniffExtension(header: data) ?? "bin"
+            return try stageTempBytes(data, filename: "dtls_input.\(ext)")
+        }
+
+        if rawPath.hasPrefix("udplite://") {
+            let data = try V15StreamingAndCacheProtocols.readUDPLite(uri: rawPath)
+            let ext = PipeInputSpooler.sniffExtension(header: data) ?? "ts"
+            return try stageTempBytes(data, filename: "udplite_input.\(ext)")
+        }
+
+        if rawPath.hasPrefix("mmsh://") {
+            let data = try V15StreamingAndCacheProtocols.readMMSH(uri: rawPath)
+            return try stageTempBytes(data, filename: "mmsh_input.asf")
+        }
+
+        if rawPath.hasPrefix("mmst://") {
+            let data = try V15StreamingAndCacheProtocols.readMMST(uri: rawPath)
+            return try stageTempBytes(data, filename: "mmst_input.asf")
+        }
+
+        if rawPath.hasPrefix("shared:") || rawPath.hasPrefix("shared,") {
+            let opts = try V15StreamingAndCacheProtocols.parseSharedURI(rawPath)
+            let (data, _, _, _) = try await V15StreamingAndCacheProtocols.readShared(uri: rawPath)
+            let innerExt = URL(filePath: opts.innerURI).pathExtension
+            let ext = !innerExt.isEmpty ? innerExt : (PipeInputSpooler.sniffExtension(header: data) ?? "bin")
+            return try stageTempBytes(data, filename: "shared_input.\(ext)")
+        }
+
         return nil
     }
 
@@ -215,7 +256,7 @@ public enum ProtocolIO {
         throw FFmpegError.invalidArguments("Malformed subfile protocol URI '\(spec)'")
     }
 
-    /// Returns true if `outputPath` uses a virtual output protocol (`tee:`, `md5:`, `sha256:`, `fd:`, `file://`)
+    /// Returns true if `outputPath` uses a virtual or network output protocol
     /// that should be intercepted around the core pipeline.
     public static func isInterceptedOutputProtocol(_ outputPath: String) -> Bool {
         outputPath.hasPrefix("tee:")
@@ -226,10 +267,18 @@ public enum ProtocolIO {
             || outputPath.hasPrefix("file://")
             || outputPath.hasPrefix("unix:")
             || outputPath.hasPrefix("tls://")
+            || outputPath.hasPrefix("dtls://")
             || outputPath.hasPrefix("srtp://")
             || outputPath.hasPrefix("ftp://")
             || outputPath.hasPrefix("prompeg://")
             || outputPath.hasPrefix("icecast://")
+            || outputPath.hasPrefix("http://")
+            || outputPath.hasPrefix("https://")
+            || outputPath.hasPrefix("httpproxy://")
+            || outputPath.hasPrefix("gopher://")
+            || outputPath.hasPrefix("gophers://")
+            || outputPath.hasPrefix("udplite://")
+            || RTMPProtocol.detectScheme(outputPath) != nil
     }
 
     /// Writes staged output bytes to a virtual output protocol target.
@@ -315,6 +364,46 @@ public enum ProtocolIO {
 
         if outputPath.hasPrefix("icecast://") {
             try V14Protocols.writeIcecast(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("http://") {
+            try V15HTTPAndGopherProtocols.writeHTTP(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("https://") {
+            try await V15HTTPAndGopherProtocols.writeHTTPS(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("httpproxy://") {
+            try V15HTTPAndGopherProtocols.writeHTTPProxy(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("gopher://") {
+            try V15HTTPAndGopherProtocols.writeGopher(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("gophers://") {
+            try await V15HTTPAndGopherProtocols.writeGophers(uri: outputPath, data: data)
+            return
+        }
+
+        if RTMPProtocol.detectScheme(outputPath) != nil {
+            try await RTMPProtocol.writeRTMP(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("dtls://") {
+            try await V15StreamingAndCacheProtocols.writeDTLS(uri: outputPath, data: data)
+            return
+        }
+
+        if outputPath.hasPrefix("udplite://") {
+            try V15StreamingAndCacheProtocols.writeUDPLite(uri: outputPath, data: data)
             return
         }
     }

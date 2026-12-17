@@ -487,7 +487,8 @@ public enum FLVContainer {
         var tags: [Tag] = []
         if let vProv {
             while let sample = try await vProv.next() {
-                let ts = UInt32(max(0, Int((sample.presentationTimeStamp.seconds * 1000.0).rounded())))
+                let sec = sample.presentationTimeStamp.seconds
+                let ts = sec.isFinite ? UInt32(max(0, Int((sec * 1000.0).rounded()))) : 0
                 sample.withUnsafeSampleBuffer { cmBuf in
                     guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return }
                     var total = 0
@@ -505,7 +506,8 @@ public enum FLVContainer {
         }
         if let aProv {
             while let sample = try await aProv.next() {
-                let ts = UInt32(max(0, Int((sample.presentationTimeStamp.seconds * 1000.0).rounded())))
+                let sec = sample.presentationTimeStamp.seconds
+                let ts = sec.isFinite ? UInt32(max(0, Int((sec * 1000.0).rounded()))) : 0
                 sample.withUnsafeSampleBuffer { cmBuf in
                     guard let block = CMSampleBufferGetDataBuffer(cmBuf) else { return }
                     var total = 0

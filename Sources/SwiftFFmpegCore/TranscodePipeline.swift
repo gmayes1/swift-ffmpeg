@@ -195,7 +195,13 @@ public enum TranscodePipeline {
             {
                 let e = URL(filePath: String(firstTarget)).pathExtension
                 if !e.isEmpty { fallbackExt = e }
-            } else if job.outputPath.hasPrefix("ftp://") || job.outputPath.hasPrefix("icecast://") {
+            } else if RTMPProtocol.detectScheme(job.outputPath) != nil {
+                fallbackExt = "flv"
+            } else if job.outputPath.hasPrefix("ftp://") || job.outputPath.hasPrefix("icecast://")
+                || job.outputPath.hasPrefix("http://") || job.outputPath.hasPrefix("https://")
+                || job.outputPath.hasPrefix("httpproxy://") || job.outputPath.hasPrefix("gopher://")
+                || job.outputPath.hasPrefix("gophers://")
+            {
                 let noQuery = job.outputPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
                 let e = URL(filePath: noQuery).pathExtension
                 if !e.isEmpty { fallbackExt = e }
