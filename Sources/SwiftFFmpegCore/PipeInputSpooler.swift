@@ -32,6 +32,11 @@ public enum PipeInputSpooler {
             if bytes[0...3] == [0x46, 0x4F, 0x52, 0x4D] { return "aiff" }  // FORM
             if bytes[0...3] == [0x63, 0x61, 0x66, 0x66] { return "caf" }  // caff
             if bytes[0...3] == [0x66, 0x4C, 0x61, 0x43] { return "flac" }  // fLaC
+            if bytes[0...3] == [0x54, 0x54, 0x41, 0x31] { return "tta" }  // TTA1
+            if bytes[0...3] == [0x77, 0x76, 0x70, 0x6B] { return "wv" }  // wvpk (WavPack)
+            if bytes[0...3] == [0x23, 0x3F, 0x52, 0x41] || bytes[0...3] == [0x23, 0x3F, 0x52, 0x47] {
+                return "hdr"  // #?RADIANCE / #?RGBE
+            }
             if bytes[0...3] == [0x1A, 0x45, 0xDF, 0xA3] { return "mkv" }  // EBML
             if bytes[0...3] == [0x47, 0x49, 0x46, 0x38] { return "gif" }  // GIF8
             if bytes[0...3] == [0x89, 0x50, 0x4E, 0x47] { return "png" }  // PNG
@@ -42,7 +47,10 @@ public enum PipeInputSpooler {
             if bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 { return "mp3" }  // MPEG audio sync
         }
         if bytes.count >= 2 {
+            if bytes[0] == 0x01 && bytes[1] == 0xDA { return "sgi" }  // SGI RGB
             if bytes[0] == 0x42 && bytes[1] == 0x4D { return "bmp" }  // BM
+            if bytes[0] == 0x50 && (bytes[1] == 0x31 || bytes[1] == 0x34) { return "pbm" }  // P1/P4
+            if bytes[0] == 0x50 && (bytes[1] == 0x48 || bytes[1] == 0x68) { return "phm" }  // PH/Ph
             if bytes[0] == 0x50 && bytes[1] == 0x35 { return "pgm" }  // P5
             if bytes[0] == 0x50 && bytes[1] == 0x36 { return "ppm" }  // P6
             if bytes[0] == 0x50 && bytes[1] == 0x37 { return "pam" }  // P7

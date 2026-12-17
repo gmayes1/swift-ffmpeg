@@ -22,6 +22,30 @@ public struct FilterComplexGraph: Sendable {
         case amix(inputs: Int, duration: MixDuration)
         case amerge(inputs: Int)
         case channelsplit
+        case psnr
+        case ssim
+        case msad
+        case corr
+        case blend(mode: String)
+        case xfade(transition: String, duration: Double, offset: Double)
+        case alphamerge
+        case stereo3d
+        case amultiply
+        case acrossfade(durationSeconds: Double)
+        case apsnr
+        case asdr
+        case asisdr
+        case axcorrelate
+        case showwaves(width: Int, height: Int, fps: Double)
+        case xstack(inputs: Int, gridCols: Int, gridRows: Int)
+        case xpsnr
+        case sidechaincompress(threshold: Float, ratio: Float, attackMs: Double, releaseMs: Double, makeup: Float)
+        case sidechaingate(threshold: Float, ratio: Float, attackMs: Double, releaseMs: Double)
+        case anlms(order: Int, mu: Float, eps: Float)
+        case showspectrum(width: Int, height: Int, fps: Double)
+        case showspectrumpic(width: Int, height: Int)
+        case showwavespic(width: Int, height: Int)
+        case showvolume(width: Int, height: Int, fps: Double)
     }
 
     public struct Node: Sendable {
@@ -144,6 +168,137 @@ public struct FilterComplexGraph: Sendable {
 
         case "channelsplit":
             return .channelsplit
+
+        case "psnr":
+            return .psnr
+
+        case "ssim":
+            return .ssim
+
+        case "msad":
+            return .msad
+
+        case "corr":
+            return .corr
+
+        case "blend":
+            let mode = kv["all_mode"] ?? kv["mode"] ?? positional.first ?? "average"
+            return .blend(mode: mode)
+
+        case "xfade":
+            let transition = kv["transition"] ?? "fade"
+            let duration = max(0.01, Double(kv["duration"] ?? "1.0") ?? 1.0)
+            let offset = max(0.0, Double(kv["offset"] ?? "0.0") ?? 0.0)
+            return .xfade(transition: transition, duration: duration, offset: offset)
+
+        case "alphamerge":
+            return .alphamerge
+
+        case "stereo3d":
+            return .stereo3d
+
+        case "amultiply":
+            return .amultiply
+
+        case "acrossfade":
+            let dur = max(0.01, Double(kv["d"] ?? kv["duration"] ?? "1.0") ?? 1.0)
+            return .acrossfade(durationSeconds: dur)
+
+        case "apsnr":
+            return .apsnr
+
+        case "asdr":
+            return .asdr
+
+        case "asisdr":
+            return .asisdr
+
+        case "axcorrelate":
+            return .axcorrelate
+
+        case "showwaves":
+            var w = 600
+            var h = 240
+            if let sizeStr = kv["s"] ?? kv["size"],
+                let dims = try? VideoDimensions(parsing: sizeStr)
+            {
+                w = dims.width
+                h = dims.height
+            }
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            return .showwaves(width: w, height: h, fps: fps)
+
+        case "xstack":
+            let n = max(2, kv["inputs"].flatMap(Int.init) ?? 2)
+            var cols = Int(ceil(sqrt(Double(n))))
+            var rows = Int(ceil(Double(n) / Double(max(1, cols))))
+            if let gridStr = kv["grid"] {
+                let parts = gridStr.lowercased().split(separator: "x")
+                if parts.count >= 2, let c = Int(parts[0]), let r = Int(parts[1]), c > 0, r > 0 {
+                    cols = c
+                    rows = r
+                }
+            }
+            return .xstack(inputs: n, gridCols: cols, gridRows: rows)
+
+        case "xpsnr":
+            return .xpsnr
+
+        case "sidechaincompress":
+            let thr = Float(max(1e-4, min(1.0, Double(kv["threshold"] ?? "0.125") ?? 0.125)))
+            let ratio = Float(max(1.0, min(20.0, Double(kv["ratio"] ?? "4.0") ?? 4.0)))
+            let atk = max(0.01, Double(kv["attack"] ?? "20.0") ?? 20.0)
+            let rel = max(0.01, Double(kv["release"] ?? "250.0") ?? 250.0)
+            let makeup = Float(max(0.1, min(64.0, Double(kv["makeup"] ?? "1.0") ?? 1.0)))
+            return .sidechaincompress(
+                threshold: thr, ratio: ratio, attackMs: atk, releaseMs: rel, makeup: makeup)
+
+        case "sidechaingate":
+            let thr = Float(max(1e-4, min(1.0, Double(kv["threshold"] ?? "0.125") ?? 0.125)))
+            let ratio = Float(max(1.0, min(20.0, Double(kv["ratio"] ?? "2.0") ?? 2.0)))
+            let atk = max(0.01, Double(kv["attack"] ?? "20.0") ?? 20.0)
+            let rel = max(0.01, Double(kv["release"] ?? "250.0") ?? 250.0)
+            return .sidechaingate(threshold: thr, ratio: ratio, attackMs: atk, releaseMs: rel)
+
+        case "anlms":
+            let order = max(2, min(256, Int(kv["order"] ?? "32") ?? 32))
+            let mu = Float(max(0.001, min(2.0, Double(kv["mu"] ?? "0.25") ?? 0.25)))
+            let eps = Float(max(1e-7, Double(kv["eps"] ?? "0.0001") ?? 1e-4))
+            return .anlms(order: order, mu: mu, eps: eps)
+
+        case "showspectrum":
+            var w = 640
+            var h = 512
+            if let sizeStr = kv["s"] ?? kv["size"], let dims = try? VideoDimensions(parsing: sizeStr) {
+                w = dims.width
+                h = dims.height
+            }
+            let fps = max(1.0, Double(kv["fps"] ?? kv["r"] ?? "25") ?? 25.0)
+            return .showspectrum(width: w, height: h, fps: fps)
+
+        case "showspectrumpic":
+            var w = 640
+            var h = 512
+            if let sizeStr = kv["s"] ?? kv["size"], let dims = try? VideoDimensions(parsing: sizeStr) {
+                w = dims.width
+                h = dims.height
+            }
+            return .showspectrumpic(width: w, height: h)
+
+        case "showwavespic":
+            var w = 600
+            var h = 240
+            if let sizeStr = kv["s"] ?? kv["size"], let dims = try? VideoDimensions(parsing: sizeStr) {
+                w = dims.width
+                h = dims.height
+            }
+            return .showwavespic(width: w, height: h)
+
+        case "showvolume":
+            let w = max(32, Int(kv["w"] ?? "400") ?? 400)
+            let h = max(16, Int(kv["h"] ?? "40") ?? 40)
+            let fps = max(1.0, Double(kv["r"] ?? kv["rate"] ?? "25") ?? 25.0)
+            return .showvolume(width: w, height: h, fps: fps)
 
         default:
             if let vf = try? VideoFilter.parseChain(item), !vf.isEmpty {
@@ -608,6 +763,263 @@ public enum FilterComplexPipeline {
         }
     }
 
+    private final class DualVideoOpPuller: VideoFramePuller {
+        enum Op {
+            case psnr
+            case ssim
+            case msad
+            case corr
+            case blend(mode: String)
+            case xfade(transition: String, duration: Double, offset: Double)
+            case alphamerge
+            case stereo3d
+            case xpsnr
+        }
+
+        private let first: VideoFramePuller
+        private let second: VideoFramePuller?
+        private let op: Op
+        private var frameIndex = 0
+
+        var width: Int {
+            if case .stereo3d = op, second == nil { return max(2, first.width / 2) }
+            return first.width
+        }
+        var height: Int { first.height }
+        var fps: Double { first.fps }
+        let isSingleStaticImage = false
+
+        init(first: VideoFramePuller, second: VideoFramePuller?, op: Op) {
+            self.first = first
+            self.second = second
+            self.op = op
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard let (fA, pts) = try await first.nextFrame() else { return nil }
+            let idx = frameIndex
+            frameIndex += 1
+
+            if case .stereo3d = op, second == nil {
+                // Split side-by-side stereo frame into left/right halves and render anaglyph
+                let halfW = max(2, fA.width / 2)
+                let h = fA.height
+                let fullRGBA = VideoFilterProcessor.extractPackedRGBA(from: fA)
+                var left = [UInt8](repeating: 0, count: halfW * h * 4)
+                var right = [UInt8](repeating: 0, count: halfW * h * 4)
+                for y in 0..<h {
+                    for x in 0..<halfW {
+                        let sL = (y * fA.width + x) * 4
+                        let sR = (y * fA.width + halfW + x) * 4
+                        let d = (y * halfW + x) * 4
+                        for c in 0..<4 {
+                            left[d + c] = fullRGBA[sL + c]
+                            right[d + c] = fullRGBA[sR + c]
+                        }
+                    }
+                }
+                let anaglyph = V13VideoFilters.renderAnaglyphStereo3D(leftRGBA: left, rightRGBA: right)
+                return (VideoFilterProcessor.makeBGRAFromPackedRGBA(anaglyph, width: halfW, height: h), pts)
+            }
+
+            guard let second, let (fB, _) = try await second.nextFrame() else {
+                return (fA, pts)
+            }
+            let rgbaA = VideoFilterProcessor.extractPackedRGBA(from: fA)
+            let rgbaB = VideoFilterProcessor.extractPackedRGBA(from: fB)
+
+            switch op {
+            case .psnr:
+                let v = V12Filters.computePSNR(frameA: rgbaA, frameB: rgbaB)
+                DiagnosticContext.current.emit(.info, String(format: "[psnr] n:%d psnr:%.4f dB", idx, v))
+                return (fA, pts)
+            case .ssim:
+                let v = V12Filters.computeSSIM(frameA: rgbaA, frameB: rgbaB)
+                DiagnosticContext.current.emit(.info, String(format: "[ssim] n:%d ssim:%.6f", idx, v))
+                return (fA, pts)
+            case .msad:
+                let v = V13VideoFilters.computeMSAD(rgbaA, rgbaB)
+                DiagnosticContext.current.emit(.info, String(format: "[msad] n:%d msad:%.4f", idx, v))
+                return (fA, pts)
+            case .corr:
+                let v = V13VideoFilters.computePearsonCorrelation(rgbaA, rgbaB)
+                DiagnosticContext.current.emit(.info, String(format: "[corr] n:%d corr:%.6f", idx, v))
+                return (fA, pts)
+            case .blend(let mode):
+                let out = V13VideoFilters.blendFrames(frameA: rgbaA, frameB: rgbaB, mode: mode)
+                return (VideoFilterProcessor.makeBGRAFromPackedRGBA(out, width: fA.width, height: fA.height), pts)
+            case .xfade(let transition, let duration, let offset):
+                let progress = max(0.0, min(1.0, (pts - offset) / max(1e-6, duration)))
+                let out = V13VideoFilters.xfadeFrames(
+                    frameA: rgbaA, frameB: rgbaB, width: fA.width, height: fA.height,
+                    progress: progress, transition: transition)
+                return (VideoFilterProcessor.makeBGRAFromPackedRGBA(out, width: fA.width, height: fA.height), pts)
+            case .alphamerge:
+                let out = V13VideoFilters.mergeAlpha(rgb: rgbaA, alphaGray: rgbaB)
+                return (VideoFilterProcessor.makeBGRAFromPackedRGBA(out, width: fA.width, height: fA.height), pts)
+            case .stereo3d:
+                let out = V13VideoFilters.renderAnaglyphStereo3D(leftRGBA: rgbaA, rightRGBA: rgbaB)
+                return (VideoFilterProcessor.makeBGRAFromPackedRGBA(out, width: fA.width, height: fA.height), pts)
+            case .xpsnr:
+                let v = V14CreatorFilters.computeXPSNR(fA, fB)
+                DiagnosticContext.current.emit(.info, String(format: "[xpsnr] n:%d xpsnr:%.4f dB", idx, v))
+                return (fA, pts)
+            }
+        }
+
+        func verifyCompleted() throws {
+            try first.verifyCompleted()
+            try second?.verifyCompleted()
+        }
+    }
+
+    private final class ShowWavesVideoPuller: VideoFramePuller {
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
+        private let samples: [Float]
+        private let samplesPerFrame: Int
+        private let totalFrames: Int
+        private var index = 0
+
+        init(samples: [Float], sampleRate: Int, channels: Int, width: Int, height: Int, fps: Double) {
+            self.samples = samples
+            self.width = width
+            self.height = height
+            self.fps = fps
+            self.samplesPerFrame = max(1, Int((Double(sampleRate) / fps).rounded()) * max(1, channels))
+            self.totalFrames = max(1, (samples.count + samplesPerFrame - 1) / samplesPerFrame)
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard index < totalFrames else { return nil }
+            let start = index * samplesPerFrame
+            let end = min(samples.count, start + samplesPerFrame)
+            let slice = start < end ? Array(samples[start..<end]) : [Float](repeating: 0, count: 16)
+            let rgba = V13VideoFilters.renderAudioWaveformRGBA(samples: slice, width: width, height: height)
+            let pts = Double(index) / fps
+            index += 1
+            return (VideoFilterProcessor.makeBGRAFromPackedRGBA(rgba, width: width, height: height), pts)
+        }
+
+        func verifyCompleted() throws {}
+    }
+
+    private final class XStackPuller: VideoFramePuller {
+        private let upstreams: [VideoFramePuller]
+        private let cols: Int
+        private let rows: Int
+        private let cellW: Int
+        private let cellH: Int
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage = false
+
+        init(upstreams: [VideoFramePuller], cols: Int, rows: Int) {
+            self.upstreams = upstreams
+            self.cols = max(1, cols)
+            self.rows = max(1, rows)
+            self.cellW = upstreams.map(\.width).max() ?? 16
+            self.cellH = upstreams.map(\.height).max() ?? 16
+            self.width = self.cellW * self.cols
+            self.height = self.cellH * self.rows
+            self.fps = upstreams.first?.fps ?? 25.0
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            var pulled: [(vImage.PixelBuffer<vImage.Interleaved8x4>, Double)] = []
+            for up in upstreams {
+                guard let f = try await up.nextFrame() else { return nil }
+                pulled.append(f)
+            }
+            guard let firstPTS = pulled.first?.1 else { return nil }
+            var canvas = [UInt8](repeating: 0, count: width * height * 4)
+            for i in stride(from: 3, to: canvas.count, by: 4) { canvas[i] = 255 }
+            for (idx, item) in pulled.enumerated() where idx < cols * rows {
+                let cx = idx % cols
+                let cy = idx / cols
+                let src = V14CreatorFilters.extractPackedBGRA(item.0)
+                let copyW = min(cellW, item.0.width)
+                let copyH = min(cellH, item.0.height)
+                for y in 0..<copyH {
+                    let sOff = y * item.0.width * 4
+                    let dOff = ((cy * cellH + y) * width + cx * cellW) * 4
+                    for b in 0..<(copyW * 4) { canvas[dOff + b] = src[sOff + b] }
+                }
+            }
+            return (V14CreatorFilters.makePixelBufferBGRA(canvas, width: width, height: height), firstPTS)
+        }
+
+        func verifyCompleted() throws {
+            for up in upstreams { try up.verifyCompleted() }
+        }
+    }
+
+    private final class AudioVisualizerPuller: VideoFramePuller {
+        enum Kind {
+            case showspectrum
+            case showspectrumpic
+            case showwavespic
+            case showvolume
+        }
+        let width: Int
+        let height: Int
+        let fps: Double
+        let isSingleStaticImage: Bool
+        private let kind: Kind
+        private let samples: [Float]
+        private let channels: Int
+        private let samplesPerFrame: Int
+        private let totalFrames: Int
+        private var index = 0
+
+        init(kind: Kind, samples: [Float], sampleRate: Int, channels: Int, width: Int, height: Int, fps: Double) {
+            self.kind = kind
+            self.samples = samples
+            self.channels = max(1, channels)
+            self.width = width
+            self.height = height
+            self.fps = fps
+            self.isSingleStaticImage = (kind == .showspectrumpic || kind == .showwavespic)
+            self.samplesPerFrame = max(1, Int((Double(sampleRate) / max(1.0, fps)).rounded()) * self.channels)
+            self.totalFrames =
+                self.isSingleStaticImage
+                ? 1 : max(1, (samples.count + self.samplesPerFrame - 1) / self.samplesPerFrame)
+        }
+
+        func nextFrame() async throws -> (buffer: vImage.PixelBuffer<vImage.Interleaved8x4>, pts: Double)? {
+            guard index < totalFrames else { return nil }
+            let pts = Double(index) / max(1.0, fps)
+            let buf: vImage.PixelBuffer<vImage.Interleaved8x4>
+            switch kind {
+            case .showspectrumpic:
+                buf = V14CreatorFilters.renderSpectrogramFrame(
+                    samples: samples, channels: channels, width: width, height: height)
+            case .showwavespic:
+                buf = V14CreatorFilters.renderWavesPicFrame(
+                    samples: samples, channels: channels, width: width, height: height)
+            case .showspectrum:
+                let start = index * samplesPerFrame
+                let end = min(samples.count, start + max(samplesPerFrame, 2048 * channels))
+                let slice = start < end ? Array(samples[start..<end]) : [Float](repeating: 0, count: 64)
+                buf = V14CreatorFilters.renderSpectrogramFrame(
+                    samples: slice, channels: channels, width: width, height: height)
+            case .showvolume:
+                let start = index * samplesPerFrame
+                let end = min(samples.count, start + samplesPerFrame)
+                let slice = start < end ? Array(samples[start..<end]) : [Float](repeating: 0, count: channels)
+                buf = V14CreatorFilters.renderVolumeMeterFrame(
+                    chunkSamples: slice, channels: channels, width: width, height: height)
+            }
+            index += 1
+            return (buf, pts)
+        }
+
+        func verifyCompleted() throws {}
+    }
+
     private final class ConcatVideoPuller: VideoFramePuller {
         private let upstreams: [VideoFramePuller]
         private var currentIndex = 0
@@ -861,6 +1273,156 @@ public enum FilterComplexPipeline {
                 audioPads[leftPad] = left
                 audioPads[rightPad] = right
                 lastAudioPad = leftPad
+
+            case .psnr, .ssim, .msad, .corr, .blend, .xfade, .alphamerge, .stereo3d:
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:v"
+                let first = try await resolveVideoPad(padA)
+                let second: VideoFramePuller?
+                if case .stereo3d = node.op, node.inputPads.count < 2, job.inputs.count < 2 {
+                    second = nil
+                } else {
+                    let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:v"
+                    second = try await resolveVideoPad(padB)
+                }
+                let dualOp: DualVideoOpPuller.Op =
+                    switch node.op {
+                    case .psnr: .psnr
+                    case .ssim: .ssim
+                    case .msad: .msad
+                    case .corr: .corr
+                    case .blend(let mode): .blend(mode: mode)
+                    case .xfade(let transition, let duration, let offset):
+                        .xfade(transition: transition, duration: duration, offset: offset)
+                    case .alphamerge: .alphamerge
+                    default: .stereo3d
+                    }
+                videoPads[outPadName] = DualVideoOpPuller(first: first, second: second, op: dualOp)
+                lastVideoPad = outPadName
+
+            case .amultiply:
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let a = try await resolveAudioPad(padA)
+                let b = try await resolveAudioPad(padB)
+                audioPads[outPadName] = V13AudioDSP.multiplyAudio(a, b)
+                lastAudioPad = outPadName
+
+            case .acrossfade(let durationSeconds):
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let a = try await resolveAudioPad(padA)
+                let b = try await resolveAudioPad(padB)
+                let overlap = max(1, Int((durationSeconds * Double(targetRate)).rounded())) * targetChannels
+                audioPads[outPadName] = V13AudioDSP.crossfadeAudio(a, b, overlapSamples: overlap)
+                lastAudioPad = outPadName
+
+            case .apsnr, .asdr, .asisdr, .axcorrelate:
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let a = try await resolveAudioPad(padA)
+                let b = try await resolveAudioPad(padB)
+                switch node.op {
+                case .apsnr:
+                    let v = V13AudioDSP.computeAudioPSNR(a, b)
+                    DiagnosticContext.current.emit(.info, String(format: "[apsnr] psnr:%.4f dB", v))
+                case .asdr:
+                    let v = V13AudioDSP.computeAudioSDR(a, b)
+                    DiagnosticContext.current.emit(.info, String(format: "[asdr] sdr:%.4f dB", v))
+                case .asisdr:
+                    let v = V13AudioDSP.computeAudioSISDR(a, b)
+                    DiagnosticContext.current.emit(.info, String(format: "[asisdr] sisdr:%.4f dB", v))
+                default:
+                    let v = V13AudioDSP.computeCrossCorrelation(a, b)
+                    DiagnosticContext.current.emit(.info, String(format: "[axcorrelate] corr:%.6f", v))
+                }
+                audioPads[outPadName] = a
+                lastAudioPad = outPadName
+
+            case .showwaves(let w, let h, let fps):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = ShowWavesVideoPuller(
+                    samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: fps)
+                lastVideoPad = outPadName
+
+            case .xstack(let n, let cols, let rows):
+                var ups: [VideoFramePuller] = []
+                for idx in 0..<n {
+                    let pad = idx < node.inputPads.count ? node.inputPads[idx] : "\(idx):v"
+                    ups.append(try await resolveVideoPad(pad))
+                }
+                videoPads[outPadName] = XStackPuller(upstreams: ups, cols: cols, rows: rows)
+                lastVideoPad = outPadName
+
+            case .xpsnr:
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:v"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:v"
+                let upA = try await resolveVideoPad(padA)
+                let upB = try await resolveVideoPad(padB)
+                videoPads[outPadName] = DualVideoOpPuller(first: upA, second: upB, op: .xpsnr)
+                lastVideoPad = outPadName
+
+            case .sidechaincompress(let thr, let ratio, let atk, let rel, let makeup):
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let main = try await resolveAudioPad(padA)
+                let sc = try await resolveAudioPad(padB)
+                audioPads[outPadName] = V14CreatorFilters.applySidechainCompress(
+                    main: main, sidechain: sc, sampleRate: Double(targetRate), channels: targetChannels,
+                    threshold: thr, ratio: ratio, attackMs: atk, releaseMs: rel, makeup: makeup)
+                lastAudioPad = outPadName
+
+            case .sidechaingate(let thr, let ratio, let atk, let rel):
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let main = try await resolveAudioPad(padA)
+                let sc = try await resolveAudioPad(padB)
+                audioPads[outPadName] = V14CreatorFilters.applySidechainGate(
+                    main: main, sidechain: sc, sampleRate: Double(targetRate), channels: targetChannels,
+                    threshold: thr, ratio: ratio, attackMs: atk, releaseMs: rel)
+                lastAudioPad = outPadName
+
+            case .anlms(let order, let mu, let eps):
+                let padA = node.inputPads.count > 0 ? node.inputPads[0] : "0:a"
+                let padB = node.inputPads.count > 1 ? node.inputPads[1] : "1:a"
+                let primary = try await resolveAudioPad(padA)
+                let ref = try await resolveAudioPad(padB)
+                audioPads[outPadName] = V14CreatorFilters.applyANLMS(
+                    primary: primary, reference: ref, order: order, mu: mu, eps: eps)
+                lastAudioPad = outPadName
+
+            case .showspectrum(let w, let h, let fps):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = AudioVisualizerPuller(
+                    kind: .showspectrum, samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: fps)
+                lastVideoPad = outPadName
+
+            case .showspectrumpic(let w, let h):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = AudioVisualizerPuller(
+                    kind: .showspectrumpic, samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: 1.0)
+                lastVideoPad = outPadName
+
+            case .showwavespic(let w, let h):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = AudioVisualizerPuller(
+                    kind: .showwavespic, samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: 1.0)
+                lastVideoPad = outPadName
+
+            case .showvolume(let w, let h, let fps):
+                let inPad = node.inputPads.first ?? "0:a"
+                let samples = try await resolveAudioPad(inPad)
+                videoPads[outPadName] = AudioVisualizerPuller(
+                    kind: .showvolume, samples: samples, sampleRate: targetRate, channels: targetChannels,
+                    width: w, height: h, fps: fps)
+                lastVideoPad = outPadName
             }
         }
 
@@ -1221,7 +1783,7 @@ public enum FilterComplexPipeline {
                 .smptebars(let dims, let fps, let dur),
                 .rgbtestsrc(let dims, let fps, let dur),
                 .color(_, let dims, let fps, let dur),
-                .pattern(_, let dims, let fps, let dur):
+                .pattern(_, let dims, let fps, let dur), .coreimagesrc(_, let dims, let fps, let dur):
                 let actualDur = input.durationSeconds ?? dur
                 let loopedDur =
                     (input.streamLoop ?? 0) > 0 ? actualDur * Double((input.streamLoop ?? 0) + 1) : actualDur

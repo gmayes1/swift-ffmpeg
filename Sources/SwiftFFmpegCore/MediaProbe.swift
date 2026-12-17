@@ -235,7 +235,7 @@ public struct MediaProbe: Encodable, Sendable {
     }
 
     private static func inspectResolved(
-        path: String,
+        path rawPath: String,
         displayPath: String,
         collectPackets: Bool,
         collectFrames: Bool,
@@ -243,6 +243,10 @@ public struct MediaProbe: Encodable, Sendable {
         selectStreams: String?,
         needsDeepRead: Bool
     ) async throws -> MediaProbe {
+        let resolvedProto = try await ProtocolIO.resolveInput(rawPath)
+        defer { resolvedProto?.cleanup() }
+        let path = resolvedProto?.path ?? rawPath
+
         let url: URL
         var fileSize: Int?
         var sniffedExt: String?
@@ -424,6 +428,20 @@ public struct MediaProbe: Encodable, Sendable {
         }
         if ext == "fits" || ext == "fit" {
             return try V10Formats.probeFITS(url: url)
+        }
+        if ext == "tta", let ttaProbe = try? TTACodec.probe(url: url, displayPath: displayPath) {
+            return ttaProbe
+        }
+        if ext == "wv", let wvProbe = try? WavPackCodec.probe(url: url, displayPath: displayPath) {
+            return wvProbe
+        }
+        if ext == "g722", let g722Probe = try? G722Codec.probe(url: url) {
+            return g722Probe
+        }
+        if ["hdr", "phm", "xbm", "wbmp", "alias_pix", "pix", "tga", "targa", "rgb"].contains(ext),
+            let imgProbe = try? ImageDecoders.probe(url: url, ext: ext, displayPath: displayPath)
+        {
+            return imgProbe
         }
         if let sigProbe = try UniversalContainersAndSubtitles.probeBySignature(url: url, ext: ext) {
             return sigProbe
@@ -1126,6 +1144,7 @@ public struct MediaProbe: Encodable, Sendable {
         case "aac", "mp4a": return ("aac", "AAC (Advanced Audio Coding)")
         case "alac": return ("alac", "ALAC (Apple Lossless Audio Codec)")
         case "flac": return ("flac", "FLAC (Free Lossless Audio Codec)")
+        case "tta", "tta ": return ("tta", "TTA (True Audio)")
         case ".mp3", "mp3": return ("mp3", "MP3 (MPEG audio layer 3)")
         case "opus": return ("opus", "Opus")
         case "ac-3": return ("ac3", "ATSC A/52A (AC-3)")

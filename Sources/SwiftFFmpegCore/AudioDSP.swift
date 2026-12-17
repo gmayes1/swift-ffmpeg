@@ -69,9 +69,9 @@ public enum AudioFilter: Sendable {
     case afreqshift(shiftHz: Double)
     case adecorrelate
     case aeval(expr: FilterExpr)
-    case apad
-    case atrim
-    case aloop
+    case apad(padSamples: Int)
+    case atrim(startSample: Int, endSample: Int?)
+    case aloop(loopCount: Int)
     case asetrate
     case asetpts
     case asettb
@@ -86,7 +86,20 @@ public enum AudioFilter: Sendable {
     case tiltshelf(freq: Double, gainDB: Double)
     case deesser(intensity: Float)
     case compensationdelay(mm: Double)
-    case audioPassthrough(name: String)
+    case ebur128
+    case aphasemeter
+    case drmeter
+    case replaygain(referenceLUFS: Double)
+    case hdcd
+    case afir(taps: [Float])
+    case surround
+    case channelmap(mapping: [Int])
+    case superequalizer(bandGains: [Double])
+    case aspectralstats
+    case anlmdn(strength: Float, patchRadius: Int, searchRadius: Int)
+    case firequalizer(entries: [(freqHz: Double, gainDB: Double)])
+    case mcompand(lowCrossoverHz: Double, highCrossoverHz: Double)
+    case anullsink
 
     public static func parseChain(_ graph: String?) throws -> [AudioFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -471,11 +484,15 @@ public enum AudioFilter: Sendable {
                 filters.append(.aeval(expr: expr))
 
             case "apad":
-                filters.append(.apad)
+                let padLen = Int(kv["pad_len"] ?? kv["whole_len"] ?? "0") ?? 0
+                filters.append(.apad(padSamples: max(0, padLen)))
             case "atrim":
-                filters.append(.atrim)
+                let s = max(0, Int(kv["start_sample"] ?? "0") ?? 0)
+                let e = kv["end_sample"].flatMap(Int.init)
+                filters.append(.atrim(startSample: s, endSample: e))
             case "aloop":
-                filters.append(.aloop)
+                let lc = max(0, min(16, Int(kv["loop"] ?? "0") ?? 0))
+                filters.append(.aloop(loopCount: lc))
             case "asetrate":
                 filters.append(.asetrate)
             case "asetpts":
@@ -529,12 +546,85 @@ public enum AudioFilter: Sendable {
                 let mm = max(0.0, min(10000.0, Double(kv["mm"] ?? "0") ?? 0))
                 filters.append(.compensationdelay(mm: mm))
 
-            case "ebur128", "aphasemeter", "replaygain", "superequalizer", "acrossover",
-                "adynamicequalizer", "anlmdn", "anequalizer", "mcompand", "acue", "aperms",
-                "arealtime", "abuffer", "abuffersink", "anullsink", "asplit", "astreamselect",
-                "aspectralstats", "apsnr", "asdr", "asisdr", "amultiply", "acrossfade",
-                "aap", "anlmf", "anlms", "arls", "sidechaincompress", "sidechaingate":
-                filters.append(.audioPassthrough(name: name))
+            case "ebur128":
+                filters.append(.ebur128)
+
+            case "aphasemeter":
+                filters.append(.aphasemeter)
+
+            case "drmeter":
+                filters.append(.drmeter)
+
+            case "replaygain":
+                let ref = Double(kv["ref"] ?? "-18.0") ?? -18.0
+                filters.append(.replaygain(referenceLUFS: ref))
+
+            case "hdcd":
+                filters.append(.hdcd)
+
+            case "afir":
+                let tapsStr = kv["taps"] ?? positional.first ?? "0.5,0.5"
+                let taps = tapsStr.split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+                filters.append(.afir(taps: taps.isEmpty ? [0.5, 0.5] : taps))
+
+            case "surround":
+                filters.append(.surround)
+
+            case "channelmap":
+                let rawMap = kv["map"] ?? positional.first ?? "0-0|1-1"
+                let parts = rawMap.split(separator: "|")
+                var mapping: [Int] = []
+                for p in parts {
+                    let pair = p.split(separator: "-")
+                    if let first = pair.first, let srcIdx = Int(first.trimmingCharacters(in: .whitespaces)) {
+                        mapping.append(srcIdx)
+                    }
+                }
+                filters.append(.channelmap(mapping: mapping.isEmpty ? [0, 1] : mapping))
+
+            case "superequalizer":
+                var gains = [Double](repeating: 1.0, count: 18)
+                for b in 1...18 {
+                    if let s = kv["\(b)b"], let v = Double(s) {
+                        gains[b - 1] = v
+                    }
+                }
+                filters.append(.superequalizer(bandGains: gains))
+
+            case "aspectralstats":
+                filters.append(.aspectralstats)
+
+            case "anlmdn":
+                let s = Float(max(0.0001, Double(kv["s"] ?? kv["strength"] ?? "0.01") ?? 0.01))
+                let p = max(1, min(8, Int(kv["p"] ?? "4") ?? 4))
+                let r = max(4, min(48, Int(kv["r"] ?? "24") ?? 24))
+                filters.append(.anlmdn(strength: s, patchRadius: p, searchRadius: r))
+
+            case "firequalizer":
+                var entries: [(freqHz: Double, gainDB: Double)] = []
+                let raw = kv["gain_entry"] ?? positional.first ?? "entry(100,0);entry(1000,0);entry(10000,0)"
+                for tok in raw.split(separator: ";") {
+                    let s = tok.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")"), open < close {
+                        let inner = s[s.index(after: open)..<close].split(separator: ",")
+                        if inner.count >= 2,
+                            let f = Double(inner[0].trimmingCharacters(in: .whitespaces)),
+                            let g = Double(inner[1].trimmingCharacters(in: .whitespaces))
+                        {
+                            entries.append((f, g))
+                        }
+                    }
+                }
+                if entries.isEmpty { entries = [(100, 0), (1000, 0), (10000, 0)] }
+                filters.append(.firequalizer(entries: entries))
+
+            case "mcompand":
+                let lo = max(40.0, Double(kv["low"] ?? "250") ?? 250.0)
+                let hi = max(lo + 100.0, Double(kv["high"] ?? "2500") ?? 2500.0)
+                filters.append(.mcompand(lowCrossoverHz: lo, highCrossoverHz: hi))
+
+            case "anullsink":
+                filters.append(.anullsink)
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -623,6 +713,24 @@ public final class AudioDSPProcessor {
         case virtualbass(strength: Float, lp: Float)
         case dialoguenhance(enhance: Float)
         case silenceremove(threshold: Float)
+        case ebur128(sampleCount: Int, sumSquares: Double)
+        case aphasemeter(frames: Int, dot: Double, eL: Double, eR: Double)
+        case drmeter(sampleCount: Int, sumSquares: Double, peakLinear: Float)
+        case channelmap(mapping: [Int])
+        case superequalizer(bandGains: [Double])
+        case aspectralstats
+        case anlmdn(strength: Float, patchRadius: Int, searchRadius: Int)
+        case firequalizer(kernel: [Float])
+        case mcompand(lowCrossoverHz: Double, highCrossoverHz: Double)
+        case replaygain(referenceLUFS: Double, sampleCount: Int, sumSquares: Double)
+        case hdcd
+        case afir(taps: [Float])
+        case surround
+        case astats(sampleCount: Int, minVal: Float, maxVal: Float, sumSquares: Double)
+        case ashowinfo(chunks: Int, totalFrames: Int)
+        case apad(padSamples: Int)
+        case atrim(startSample: Int, endSample: Int?, seenFrames: Int)
+        case aloop(loopCount: Int)
         case passthrough
     }
 
@@ -837,8 +945,50 @@ public final class AudioDSPProcessor {
                 stages.append(.adecorrelate(prevRight: 0))
             case .aeval(let expr):
                 stages.append(.aeval(expr: expr))
-            case .acopy, .astats, .apad, .atrim, .aloop, .asetrate, .asetpts, .asettb, .asetnsamples,
-                .ashowinfo, .audioPassthrough:
+            case .astats:
+                stages.append(
+                    .astats(
+                        sampleCount: 0, minVal: .greatestFiniteMagnitude, maxVal: -.greatestFiniteMagnitude,
+                        sumSquares: 0))
+            case .ashowinfo:
+                stages.append(.ashowinfo(chunks: 0, totalFrames: 0))
+            case .apad(let padSamples):
+                stages.append(.apad(padSamples: padSamples))
+            case .atrim(let s, let e):
+                stages.append(.atrim(startSample: s, endSample: e, seenFrames: 0))
+            case .aloop(let lc):
+                stages.append(.aloop(loopCount: lc))
+            case .acopy, .asetrate, .asetpts, .asettb, .asetnsamples:
+                stages.append(.passthrough)
+            case .ebur128:
+                stages.append(.ebur128(sampleCount: 0, sumSquares: 0))
+            case .aphasemeter:
+                stages.append(.aphasemeter(frames: 0, dot: 0, eL: 0, eR: 0))
+            case .drmeter:
+                stages.append(.drmeter(sampleCount: 0, sumSquares: 0, peakLinear: 0))
+            case .replaygain(let ref):
+                stages.append(.replaygain(referenceLUFS: ref, sampleCount: 0, sumSquares: 0))
+            case .hdcd:
+                stages.append(.hdcd)
+            case .afir(let taps):
+                stages.append(.afir(taps: taps))
+            case .surround:
+                stages.append(.surround)
+            case .channelmap(let mapping):
+                stages.append(.channelmap(mapping: mapping))
+            case .superequalizer(let gains):
+                stages.append(.superequalizer(bandGains: gains))
+            case .aspectralstats:
+                stages.append(.aspectralstats)
+            case .anlmdn(let s, let p, let r):
+                stages.append(.anlmdn(strength: s, patchRadius: p, searchRadius: r))
+            case .firequalizer(let entries):
+                let kernel = V14CreatorFilters.buildFIREqualizerKernel(
+                    gainEntries: entries, sampleRate: self.sampleRate, taps: 129)
+                stages.append(.firequalizer(kernel: kernel))
+            case .mcompand(let lo, let hi):
+                stages.append(.mcompand(lowCrossoverHz: lo, highCrossoverHz: hi))
+            case .anullsink:
                 stages.append(.passthrough)
             case .chorus(let d, let sp):
                 let maxD = max(16, Int(0.03 * Double(sampleRate))) * channels
@@ -898,6 +1048,11 @@ public final class AudioDSPProcessor {
                     processStages(startingAt: idx + 1, samples: &drained)
                     flushed.append(contentsOf: drained)
                 }
+            } else if case .apad(let padSamples) = stages[idx], padSamples > 0 {
+                var silence = [Float](repeating: 0, count: padSamples * channels)
+                stages[idx] = .apad(padSamples: 0)
+                processStages(startingAt: idx + 1, samples: &silence)
+                flushed.append(contentsOf: silence)
             }
         }
         emitDiagnosticsSummary()
@@ -932,6 +1087,52 @@ public final class AudioDSPProcessor {
                         count, meanDB, maxDB
                     )
                     DiagnosticContext.current.emit(.info, msg)
+                }
+            case .ebur128(let count, let sumSq):
+                if count > 0 {
+                    let ms = sumSq / Double(count)
+                    let lufs = ms <= 1e-12 ? -70.0 : (-0.691 + 10.0 * log10(ms))
+                    DiagnosticContext.current.emit(
+                        .info, String(format: "[ebur128] Integrated loudness: %.1f LUFS", lufs))
+                }
+            case .aphasemeter(let frames, let dot, let eL, let eR):
+                if frames > 0 {
+                    let denom = sqrt(eL * eR)
+                    let corr = denom > 1e-12 ? max(-1.0, min(1.0, dot / denom)) : 1.0
+                    DiagnosticContext.current.emit(
+                        .info, String(format: "[aphasemeter] phase_correlation: %.4f", corr))
+                }
+            case .drmeter(let count, let sumSq, let peak):
+                if count > 0 {
+                    let rms = sqrt(sumSq / Double(count))
+                    let dr = (rms > 1e-9 && peak > 1e-9) ? 20.0 * log10(Double(peak) / rms) : 0.0
+                    DiagnosticContext.current.emit(
+                        .info, String(format: "[drmeter] DR: %.2f dB", dr))
+                }
+            case .replaygain(let refLUFS, let count, let sumSq):
+                if count > 0 {
+                    let ms = sumSq / Double(count)
+                    let lufs = ms <= 1e-12 ? -70.0 : (-0.691 + 10.0 * log10(ms))
+                    let gain = refLUFS - lufs
+                    DiagnosticContext.current.emit(
+                        .info, String(format: "[replaygain] track_gain: %+.2f dB", gain))
+                }
+            case .astats(let count, let minVal, let maxVal, let sumSq):
+                if count > 0 {
+                    let rms = sqrt(sumSq / Double(count))
+                    let rmsDB = rms > 1e-9 ? 20.0 * log10(rms) : -91.0
+                    DiagnosticContext.current.emit(
+                        .info,
+                        String(
+                            format: "[astats] n_samples: %d | min: %.4f | max: %.4f | rms_level: %.2f dB",
+                            count, minVal, maxVal, rmsDB))
+                }
+            case .ashowinfo(let chunks, let totalFrames):
+                if chunks > 0 {
+                    DiagnosticContext.current.emit(
+                        .info,
+                        "[ashowinfo] chunks: \(chunks) | nb_samples: \(totalFrames) | sr: \(Int(sampleRate)) | ch: \(channels)"
+                    )
                 }
             default:
                 break
@@ -1518,6 +1719,137 @@ public final class AudioDSPProcessor {
             case .silenceremove(let thr):
                 for i in samples.indices where abs(samples[i]) < thr {
                     samples[i] = 0
+                }
+
+            case .ebur128(var count, var sumSq):
+                var ms: Float = 0
+                vDSP_measqv(samples, 1, &ms, vDSP_Length(samples.count))
+                sumSq += Double(ms) * Double(samples.count)
+                count += samples.count
+                stages[idx] = .ebur128(sampleCount: count, sumSquares: sumSq)
+
+            case .aphasemeter(var frames, var dot, var eL, var eR):
+                if channels >= 2 {
+                    let fCount = samples.count / channels
+                    for f in 0..<fCount {
+                        let l = Double(samples[f * channels])
+                        let r = Double(samples[f * channels + 1])
+                        dot += l * r
+                        eL += l * l
+                        eR += r * r
+                    }
+                    frames += fCount
+                }
+                stages[idx] = .aphasemeter(frames: frames, dot: dot, eL: eL, eR: eR)
+
+            case .drmeter(var count, var sumSq, var peak):
+                var chunkPeak: Float = 0
+                var ms: Float = 0
+                vDSP_maxmgv(samples, 1, &chunkPeak, vDSP_Length(samples.count))
+                vDSP_measqv(samples, 1, &ms, vDSP_Length(samples.count))
+                peak = max(peak, chunkPeak)
+                sumSq += Double(ms) * Double(samples.count)
+                count += samples.count
+                stages[idx] = .drmeter(sampleCount: count, sumSquares: sumSq, peakLinear: peak)
+
+            case .replaygain(let ref, var count, var sumSq):
+                var ms: Float = 0
+                vDSP_measqv(samples, 1, &ms, vDSP_Length(samples.count))
+                sumSq += Double(ms) * Double(samples.count)
+                count += samples.count
+                stages[idx] = .replaygain(referenceLUFS: ref, sampleCount: count, sumSquares: sumSq)
+
+            case .hdcd:
+                let pcm16 = samples.map { Int16(clamping: Int((max(-1.0, min(1.0, $0)) * 32767.0).rounded())) }
+                let expanded = V13AudioDSP.decodeHDCDPeakExtend(pcm16)
+                let scale: Float = 1.0 / Float(1 << 19)
+                for i in samples.indices {
+                    samples[i] = max(-1.0, min(1.0, Float(expanded[i]) * scale))
+                }
+
+            case .afir(let taps):
+                if samples.count >= taps.count {
+                    let convolved = V13AudioDSP.convolveFIR(signal: samples, impulse: taps)
+                    if convolved.count < samples.count {
+                        samples = convolved + [Float](repeating: 0, count: samples.count - convolved.count)
+                    } else {
+                        samples = Array(convolved.prefix(samples.count))
+                    }
+                }
+
+            case .surround:
+                if channels == 2 {
+                    samples = V13AudioDSP.upmixStereoTo51(samples)
+                }
+
+            case .channelmap(let mapping):
+                samples = V14CreatorFilters.applyChannelMap(samples, channels: channels, mapping: mapping)
+
+            case .superequalizer(let gains):
+                samples = V14CreatorFilters.applySuperEqualizer(
+                    samples, bandGainsLinear: gains, sampleRate: sampleRate, channels: channels)
+
+            case .aspectralstats:
+                let st = V14CreatorFilters.computeSpectralStats(
+                    samples, sampleRate: sampleRate, channels: channels)
+                DiagnosticContext.current.emit(
+                    .info,
+                    String(
+                        format:
+                            "[aspectralstats] centroid:%.2fHz flatness:%.5f rolloff:%.2fHz crest:%.3f entropy:%.4f flux:%.4f",
+                        st.centroidHz, st.flatness, st.rolloffHz, st.crest, st.entropy, st.flux)
+                )
+
+            case .anlmdn(let s, let p, let r):
+                samples = V14CreatorFilters.applyANLMDN(
+                    samples, channels: channels, strength: s, patchRadius: p, searchRadius: r)
+
+            case .firequalizer(let kernel):
+                samples = V14CreatorFilters.applyFIREqualizer(samples, kernel: kernel, channels: channels)
+
+            case .mcompand(let lo, let hi):
+                samples = V14CreatorFilters.applyMultibandCompand(
+                    samples, sampleRate: sampleRate, channels: channels,
+                    lowCrossoverHz: lo, highCrossoverHz: hi)
+
+            case .astats(var count, var minVal, var maxVal, var sumSq):
+                var cMin: Float = 0
+                var cMax: Float = 0
+                var ms: Float = 0
+                vDSP_minv(samples, 1, &cMin, vDSP_Length(samples.count))
+                vDSP_maxv(samples, 1, &cMax, vDSP_Length(samples.count))
+                vDSP_measqv(samples, 1, &ms, vDSP_Length(samples.count))
+                minVal = min(minVal, cMin)
+                maxVal = max(maxVal, cMax)
+                sumSq += Double(ms) * Double(samples.count)
+                count += samples.count
+                stages[idx] = .astats(sampleCount: count, minVal: minVal, maxVal: maxVal, sumSquares: sumSq)
+
+            case .ashowinfo(let chunks, let totalFrames):
+                stages[idx] = .ashowinfo(chunks: chunks + 1, totalFrames: totalFrames + samples.count / channels)
+
+            case .apad:
+                break
+
+            case .atrim(let startSample, let endSample, let seenFrames):
+                let chunkFrames = samples.count / channels
+                let chunkStart = seenFrames
+                let chunkEnd = seenFrames + chunkFrames
+                let keepStart = max(chunkStart, startSample)
+                let keepEnd = endSample.map { min(chunkEnd, $0) } ?? chunkEnd
+                if keepStart >= keepEnd {
+                    samples = []
+                } else if keepStart > chunkStart || keepEnd < chunkEnd {
+                    let lo = (keepStart - chunkStart) * channels
+                    let hi = (keepEnd - chunkStart) * channels
+                    samples = Array(samples[lo..<hi])
+                }
+                stages[idx] = .atrim(startSample: startSample, endSample: endSample, seenFrames: chunkEnd)
+
+            case .aloop(let loopCount):
+                if loopCount > 0 {
+                    let orig = samples
+                    for _ in 0..<loopCount { samples.append(contentsOf: orig) }
                 }
 
             case .passthrough:

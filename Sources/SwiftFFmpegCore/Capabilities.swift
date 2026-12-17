@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Capabilities {
-    public static let version = "1.3.0"
+    public static let version = "1.4.0"
     public static let swiftVersionDescription =
         "Swift 6.4 / Apple AVFoundation + VideoToolbox + AudioToolbox + Accelerate + ImageIO"
 
@@ -13,6 +13,9 @@ public enum Capabilities {
         case "jpg": "jpeg"
         case "tif": "tiff"
         case "vtt": "webvtt"
+        case "y4m": "yuv4mpegpipe"
+        case "ff": "farbfeld"
+        case "tga": "targa"
         default: name.lowercased()
         }
     }
@@ -42,9 +45,16 @@ public enum Capabilities {
     }
 
     public static let formats: [FormatInfo] = [
-        .init(name: "aiff", description: "Audio IFF", canDemux: true, canMux: true),
+        .init(name: "3g2", description: "3GP2 (3GPP2 file format)", canDemux: true, canMux: true),
+        .init(name: "3gp", description: "3GP (3GPP file format)", canDemux: true, canMux: true),
         .init(name: "aac", description: "raw ADTS AAC (Advanced Audio Coding)", canDemux: true, canMux: false),
-        .init(name: "asf", description: "ASF (Advanced / Active Streaming Format)", canDemux: true, canMux: false),
+        .init(name: "adpcm_g726", description: "raw ITU-T G.726 32kbps ADPCM", canDemux: true, canMux: true),
+        .init(name: "adpcm_ima_wav", description: "raw IMA ADPCM audio", canDemux: true, canMux: true),
+        .init(name: "adpcm_ms", description: "raw Microsoft ADPCM audio", canDemux: true, canMux: true),
+        .init(name: "adpcm_yamaha", description: "raw Yamaha AICA ADPCM audio", canDemux: true, canMux: true),
+        .init(name: "aiff", description: "Audio IFF", canDemux: true, canMux: true),
+        .init(name: "alaw", description: "PCM A-law (G.711)", canDemux: true, canMux: true),
+        .init(name: "alias_pix", description: "Alias/Wavefront PIX image", canDemux: true, canMux: true),
         .init(
             name: "ass", description: "SSA (SubStation Alpha) subtitle", canDemux: true, canMux: true),
         .init(name: "au", description: "Sun AU", canDemux: true, canMux: true),
@@ -54,158 +64,122 @@ public enum Capabilities {
         .init(name: "bmp", description: "BMP (Windows and OS/2 bitmap)", canDemux: true, canMux: true),
         .init(name: "caf", description: "Apple Core Audio Format", canDemux: true, canMux: true),
         .init(name: "concat", description: "Virtual concatenation script", canDemux: true, canMux: false),
-        .init(name: "dds_pipe", description: "piped dds sequence", canDemux: true, canMux: false),
-        .init(name: "dpx_pipe", description: "piped dpx sequence", canDemux: true, canMux: false),
-        .init(name: "exr_pipe", description: "piped exr sequence", canDemux: true, canMux: false),
-        .init(name: "fits", description: "Flexible Image Transport System", canDemux: true, canMux: false),
+        .init(name: "crc", description: "CRC testing (Adler-32)", canDemux: false, canMux: true),
         .init(
-            name: "dash", description: "MPEG-DASH (Dynamic Adaptive Streaming over HTTP)", canDemux: true, canMux: true),
+            name: "dash", description: "MPEG-DASH (Dynamic Adaptive Streaming over HTTP)", canDemux: true,
+            canMux: true),
+        .init(name: "dfpwm", description: "raw DFPWM1a 1-bit audio", canDemux: true, canMux: true),
         .init(
-            name: "f32be", description: "PCM 32-bit floating-point big-endian", canDemux: false,
+            name: "f16le", description: "PCM 16-bit floating-point little-endian", canDemux: true,
             canMux: true),
         .init(
-            name: "f32le", description: "PCM 32-bit floating-point little-endian", canDemux: false,
+            name: "f24le", description: "PCM 24-bit floating-point little-endian", canDemux: true,
             canMux: true),
         .init(
-            name: "f64be", description: "PCM 64-bit floating-point big-endian", canDemux: false,
+            name: "f32be", description: "PCM 32-bit floating-point big-endian", canDemux: true,
             canMux: true),
         .init(
-            name: "f64le", description: "PCM 64-bit floating-point little-endian", canDemux: false,
+            name: "f32le", description: "PCM 32-bit floating-point little-endian", canDemux: true,
             canMux: true),
-        .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: false),
+        .init(
+            name: "f64be", description: "PCM 64-bit floating-point big-endian", canDemux: true,
+            canMux: true),
+        .init(
+            name: "f64le", description: "PCM 64-bit floating-point little-endian", canDemux: true,
+            canMux: true),
         .init(name: "farbfeld", description: "Farbfeld 16-bit RGBA image", canDemux: true, canMux: true),
+        .init(name: "ffmetadata", description: "FFmpeg metadata in text", canDemux: true, canMux: true),
+        .init(name: "flac", description: "raw FLAC", canDemux: true, canMux: true),
         .init(name: "flv", description: "FLV (Flash Video)", canDemux: true, canMux: true),
-        .init(name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true, canMux: true),
-        .init(name: "h264", description: "raw H.264 video (Annex-B)", canDemux: true, canMux: false),
+        .init(name: "framecrc", description: "framecrc testing (Adler-32)", canDemux: false, canMux: true),
+        .init(name: "g722", description: "raw ITU-T G.722 wideband ADPCM", canDemux: true, canMux: true),
+        .init(
+            name: "gif", description: "CompuServe Graphics Interchange Format (GIF)", canDemux: true,
+            canMux: true),
         .init(name: "hash", description: "Hash testing (SHA256)", canDemux: false, canMux: true),
-        .init(name: "hevc", description: "raw HEVC video (Annex-B)", canDemux: true, canMux: false),
+        .init(
+            name: "hdr_pipe", description: "piped hdr sequence (Radiance RGBE)", canDemux: true,
+            canMux: true),
         .init(
             name: "heic", description: "High Efficiency Image File Format", canDemux: true, canMux: true),
         .init(name: "hls", description: "Apple HTTP Live Streaming", canDemux: false, canMux: true),
-        .init(name: "iff", description: "IFF (Interchange File Format)", canDemux: true, canMux: false),
         .init(name: "image2", description: "image2 sequence", canDemux: true, canMux: true),
         .init(name: "ivf", description: "On2 IVF (VP8/VP9/AV1 elementary)", canDemux: true, canMux: true),
         .init(name: "jpeg", description: "JPEG image", canDemux: true, canMux: true),
         .init(name: "lavfi", description: "Libavfilter virtual input source", canDemux: true, canMux: false),
         .init(name: "lrc", description: "LRC lyrics", canDemux: true, canMux: true),
-        .init(name: "md5", description: "MD5 testing", canDemux: false, canMux: true),
-        .init(name: "microdvd", description: "MicroDVD subtitle format", canDemux: true, canMux: true),
         .init(name: "m4a", description: "QuickTime / MOV / M4A", canDemux: true, canMux: true),
         .init(name: "m4v", description: "raw MPEG-4 video / M4V", canDemux: true, canMux: true),
         .init(name: "matroska", description: "Matroska (native EBML)", canDemux: true, canMux: true),
+        .init(name: "md5", description: "MD5 testing", canDemux: false, canMux: true),
+        .init(name: "microdvd", description: "MicroDVD subtitle format", canDemux: true, canMux: true),
         .init(name: "mov", description: "QuickTime / MOV", canDemux: true, canMux: true),
         .init(name: "mp3", description: "MP3 (MPEG audio layer 3)", canDemux: true, canMux: false),
         .init(name: "mp4", description: "MP4 (MPEG-4 Part 14)", canDemux: true, canMux: true),
-        .init(name: "mpeg", description: "MPEG-1/2 Program Stream", canDemux: true, canMux: false),
         .init(
-            name: "mpegts", description: "MPEG-TS (MPEG-2 Transport Stream)", canDemux: true, canMux: true
-        ),
-        .init(name: "mxf", description: "MXF (Material eXchange Format)", canDemux: true, canMux: false),
+            name: "mpegts", description: "MPEG-TS (MPEG-2 Transport Stream)", canDemux: true, canMux: true),
+        .init(name: "mpl2", description: "MPL2 subtitles", canDemux: true, canMux: false),
+        .init(name: "mulaw", description: "PCM mu-law (G.711)", canDemux: true, canMux: true),
         .init(name: "null", description: "raw null video/audio", canDemux: false, canMux: true),
-        .init(name: "nut", description: "NUT", canDemux: true, canMux: false),
-        .init(name: "ogg", description: "Ogg (Vorbis/Opus/Theora)", canDemux: true, canMux: true),
+        .init(name: "ogg", description: "Ogg (Opus)", canDemux: true, canMux: true),
         .init(name: "opus", description: "Ogg Opus", canDemux: true, canMux: true),
         .init(name: "pam", description: "PAM (Portable AnyMap) image", canDemux: true, canMux: true),
         .init(name: "pbm_pipe", description: "piped pbm sequence", canDemux: true, canMux: true),
-        .init(name: "pcx_pipe", description: "piped pcx sequence", canDemux: true, canMux: false),
+        .init(name: "pcx_pipe", description: "piped pcx sequence", canDemux: true, canMux: true),
         .init(name: "pfm_pipe", description: "piped pfm sequence", canDemux: true, canMux: true),
-        .init(name: "psd_pipe", description: "piped psd sequence", canDemux: true, canMux: false),
         .init(name: "pgm", description: "PGM (Portable GrayMap) image", canDemux: true, canMux: true),
+        .init(
+            name: "phm_pipe", description: "piped phm sequence (Portable HalfMap)", canDemux: true,
+            canMux: true),
         .init(name: "png", description: "PNG image", canDemux: true, canMux: true),
         .init(name: "ppm", description: "PPM (Portable PixelMap) image", canDemux: true, canMux: true),
         .init(name: "qoi_pipe", description: "piped qoi sequence", canDemux: true, canMux: true),
         .init(name: "rawvideo", description: "raw video", canDemux: true, canMux: true),
+        .init(name: "roq_dpcm", description: "raw id RoQ DPCM audio", canDemux: true, canMux: true),
         .init(
-            name: "s16be", description: "PCM signed 16-bit big-endian", canDemux: false, canMux: true),
+            name: "s16be", description: "PCM signed 16-bit big-endian", canDemux: true, canMux: true),
         .init(
-            name: "s16le", description: "PCM signed 16-bit little-endian", canDemux: false, canMux: true),
+            name: "s16le", description: "PCM signed 16-bit little-endian", canDemux: true, canMux: true),
         .init(
-            name: "s24be", description: "PCM signed 24-bit big-endian", canDemux: false, canMux: true),
+            name: "s24be", description: "PCM signed 24-bit big-endian", canDemux: true, canMux: true),
         .init(
-            name: "s24le", description: "PCM signed 24-bit little-endian", canDemux: false, canMux: true),
+            name: "s24daud", description: "PCM D-Cinema signed 24-bit big-endian", canDemux: true,
+            canMux: true),
         .init(
-            name: "s32be", description: "PCM signed 32-bit big-endian", canDemux: false, canMux: true),
+            name: "s24le", description: "PCM signed 24-bit little-endian", canDemux: true, canMux: true),
         .init(
-            name: "s32le", description: "PCM signed 32-bit little-endian", canDemux: false, canMux: true),
-        .init(name: "s8", description: "PCM signed 8-bit", canDemux: false, canMux: true),
+            name: "s32be", description: "PCM signed 32-bit big-endian", canDemux: true, canMux: true),
+        .init(
+            name: "s32le", description: "PCM signed 32-bit little-endian", canDemux: true, canMux: true),
+        .init(name: "s8", description: "PCM signed 8-bit", canDemux: true, canMux: true),
         .init(name: "sbv", description: "YouTube SubViewer subtitle", canDemux: false, canMux: true),
-        .init(name: "sgi_pipe", description: "piped sgi sequence", canDemux: true, canMux: false),
+        .init(name: "sgi_pipe", description: "piped sgi sequence", canDemux: true, canMux: true),
         .init(name: "srt", description: "SubRip subtitle", canDemux: true, canMux: true),
+        .init(name: "targa", description: "Truevision Targa image", canDemux: true, canMux: true),
         .init(name: "tiff", description: "TIFF image", canDemux: true, canMux: true),
+        .init(name: "tta", description: "TTA (True Audio)", canDemux: true, canMux: true),
         .init(name: "ttml", description: "TTML subtitle", canDemux: false, canMux: true),
-        .init(name: "u8", description: "PCM unsigned 8-bit", canDemux: false, canMux: true),
-        .init(name: "voc", description: "Creative Voice", canDemux: true, canMux: false),
-        .init(name: "w64", description: "Sony Wave64", canDemux: true, canMux: false),
+        .init(
+            name: "u16be", description: "PCM unsigned 16-bit big-endian", canDemux: true, canMux: true),
+        .init(
+            name: "u16le", description: "PCM unsigned 16-bit little-endian", canDemux: true, canMux: true),
+        .init(
+            name: "u24be", description: "PCM unsigned 24-bit big-endian", canDemux: true, canMux: true),
+        .init(
+            name: "u24le", description: "PCM unsigned 24-bit little-endian", canDemux: true, canMux: true),
+        .init(
+            name: "u32be", description: "PCM unsigned 32-bit big-endian", canDemux: true, canMux: true),
+        .init(
+            name: "u32le", description: "PCM unsigned 32-bit little-endian", canDemux: true, canMux: true),
+        .init(name: "u8", description: "PCM unsigned 8-bit", canDemux: true, canMux: true),
         .init(name: "wav", description: "WAV / WAVE (Waveform Audio)", canDemux: true, canMux: true),
+        .init(name: "wbmp_pipe", description: "piped wbmp sequence", canDemux: true, canMux: true),
         .init(name: "webm", description: "WebM (native EBML)", canDemux: true, canMux: true),
-        .init(name: "webvtt", description: "WebVTT subtitle", canDemux: true, canMux: true),
         .init(name: "webp", description: "WebP image", canDemux: true, canMux: false),
-        .init(name: "yuv4mpegpipe", description: "YUV4MPEG pipe", canDemux: true, canMux: true),
-        .init(name: "3gp", description: "3GP (3GPP file format)", canDemux: true, canMux: true),
-        .init(name: "3g2", description: "3GP2 (3GPP2 file format)", canDemux: true, canMux: true),
-        .init(name: "amr", description: "3GPP AMR", canDemux: true, canMux: false),
-        .init(name: "ape", description: "Monkey's Audio", canDemux: true, canMux: false),
-        .init(name: "bink", description: "Bink", canDemux: true, canMux: false),
-        .init(name: "crc", description: "CRC testing (Adler-32)", canDemux: false, canMux: true),
-        .init(name: "dsf", description: "DSD Stream File (DSF)", canDemux: true, canMux: false),
-        .init(name: "ffmetadata", description: "FFmpeg metadata in text", canDemux: true, canMux: true),
-        .init(name: "framecrc", description: "framecrc testing (Adler-32)", canDemux: false, canMux: true),
-        .init(name: "hdr_pipe", description: "piped hdr sequence (Radiance RGBE)", canDemux: true, canMux: true),
-        .init(name: "ico", description: "Microsoft Windows ICO", canDemux: true, canMux: false),
-        .init(name: "j2k_pipe", description: "piped j2k sequence", canDemux: true, canMux: false),
-        .init(name: "mpl2", description: "MPL2 subtitles", canDemux: true, canMux: false),
-        .init(name: "nistsphere", description: "NIST SPHERE", canDemux: true, canMux: false),
-        .init(name: "phm_pipe", description: "piped phm sequence (Portable HalfMap)", canDemux: true, canMux: true),
-        .init(name: "r3d", description: "REDCODE R3D", canDemux: true, canMux: false),
-        .init(name: "rm", description: "RealMedia", canDemux: true, canMux: false),
-        .init(name: "sami", description: "SAMI subtitle format", canDemux: true, canMux: false),
-        .init(name: "scc", description: "Scenarist Closed Captions", canDemux: true, canMux: false),
-        .init(name: "smk", description: "Smacker", canDemux: true, canMux: false),
-        .init(name: "sox", description: "SoX native", canDemux: true, canMux: false),
-        .init(name: "sup", description: "raw HDMV PGS subtitles", canDemux: true, canMux: false),
-        .init(name: "tak", description: "raw TAK", canDemux: true, canMux: false),
-        .init(name: "tta", description: "TTA (True Audio)", canDemux: true, canMux: false),
-        .init(name: "wv", description: "raw WavPack", canDemux: true, canMux: false),
-        .init(name: "alias_pix", description: "Alias/Wavefront PIX image", canDemux: false, canMux: true),
-        .init(name: "avr", description: "AVR (Audio Visual Research)", canDemux: true, canMux: false),
-        .init(name: "brstm", description: "BRSTM (Binary Revolution Stream)", canDemux: true, canMux: false),
-        .init(name: "gxf", description: "GXF (General eXchange Format)", canDemux: true, canMux: false),
-        .init(name: "ircam", description: "Berkeley/IRCAM/CARL Sound Format", canDemux: true, canMux: false),
-        .init(name: "jacosub", description: "JACOsub subtitle format", canDemux: true, canMux: false),
-        .init(name: "lxf", description: "VR native stream (LXF)", canDemux: true, canMux: false),
-        .init(name: "mmf", description: "Yamaha SMAF", canDemux: true, canMux: false),
-        .init(name: "nsv", description: "Nullsoft Streaming Video", canDemux: true, canMux: false),
-        .init(name: "pvf", description: "PVF (Portable Voice Format)", canDemux: true, canMux: false),
-        .init(name: "realtext", description: "RealText subtitle format", canDemux: true, canMux: false),
-        .init(name: "roq", description: "raw id RoQ", canDemux: true, canMux: false),
-        .init(name: "sbc", description: "raw SBC", canDemux: true, canMux: false),
-        .init(name: "sunrast_pipe", description: "piped sunrast sequence", canDemux: true, canMux: false),
-        .init(name: "vqf", description: "Nippon Telegraph and Telephone TwinVQ", canDemux: true, canMux: false),
-        .init(name: "wbmp_pipe", description: "piped wbmp sequence", canDemux: false, canMux: true),
+        .init(name: "webvtt", description: "WebVTT subtitle", canDemux: true, canMux: true),
+        .init(name: "wv", description: "raw WavPack", canDemux: true, canMux: true),
         .init(name: "xbm_pipe", description: "piped xbm sequence", canDemux: true, canMux: true),
-        .init(name: "xpm_pipe", description: "piped xpm sequence", canDemux: true, canMux: false),
-        .init(name: "xwd_pipe", description: "piped xwd sequence", canDemux: true, canMux: false),
-        .init(name: "ac3", description: "raw AC-3", canDemux: true, canMux: false),
-        .init(name: "aqtitle", description: "AQTitle subtitles", canDemux: true, canMux: false),
-        .init(name: "dirac", description: "raw Dirac", canDemux: true, canMux: false),
-        .init(name: "dnxhd", description: "raw DNxHD (SMPTE VC-3)", canDemux: true, canMux: false),
-        .init(name: "dts", description: "raw DTS", canDemux: true, canMux: false),
-        .init(name: "eac3", description: "raw E-AC-3", canDemux: true, canMux: false),
-        .init(name: "flic", description: "FLI/FLC/FLX animation", canDemux: true, canMux: false),
-        .init(name: "mlp", description: "raw MLP", canDemux: true, canMux: false),
-        .init(name: "mp2", description: "MP2 (MPEG audio layer 2)", canDemux: true, canMux: false),
-        .init(name: "mpeg1video", description: "raw MPEG-1 video", canDemux: true, canMux: false),
-        .init(name: "mpeg2video", description: "raw MPEG-2 video", canDemux: true, canMux: false),
-        .init(name: "paf", description: "Amazing Studio Packed Animation File", canDemux: true, canMux: false),
-        .init(name: "pjs", description: "PJS (Phoenix Japanimation Society) subtitles", canDemux: true, canMux: false),
-        .init(name: "rso", description: "Lego Mindstorms RSO", canDemux: true, canMux: false),
-        .init(name: "spdif", description: "IEC 61937 (used on S/PDIF - IEC958)", canDemux: true, canMux: false),
-        .init(name: "stl", description: "Spruce subtitle format", canDemux: true, canMux: false),
-        .init(name: "subviewer", description: "SubViewer subtitle format", canDemux: true, canMux: false),
-        .init(name: "truehd", description: "raw TrueHD", canDemux: true, canMux: false),
-        .init(name: "vc1", description: "raw VC-1 video", canDemux: true, canMux: false),
-        .init(name: "vplayer", description: "VPlayer subtitles", canDemux: true, canMux: false),
-        .init(name: "wtv", description: "Windows Television (WTV)", canDemux: true, canMux: false),
+        .init(name: "yuv4mpegpipe", description: "YUV4MPEG pipe", canDemux: true, canMux: true),
     ]
 
     public static let codecs: [CodecInfo] = [
@@ -234,8 +208,8 @@ public enum Capabilities {
             name: "eac3", description: "ATSC A/52B (E-AC-3) via AudioToolbox", kind: "A", canDecode: true,
             canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
-            name: "flac", description: "FLAC (Free Lossless Audio Codec)", kind: "A", canDecode: true,
-            canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
+            name: "flac", description: "FLAC (AudioToolbox + pure-Swift RFC 9639)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
         .init(
             name: "gif", description: "CompuServe GIF (ImageIO)", kind: "V", canDecode: true,
             canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
@@ -357,9 +331,6 @@ public enum Capabilities {
             name: "pcm_u16le", description: "PCM unsigned 16-bit little-endian (pure Swift)", kind: "A",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "mp2", description: "MP2 (MPEG audio layer 2) header parser", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
-        .init(
             name: "qoi", description: "QOI (Quite OK Image, pure Swift)", kind: "V",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
@@ -430,10 +401,10 @@ public enum Capabilities {
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "hdr", description: "HDR (Radiance RGBE) image (pure Swift)", kind: "V",
-            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "phm", description: "PHM (Portable HalfMap) image (pure Swift)", kind: "V",
-            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "v210", description: "Uncompressed 4:2:2 10-bit (pure Swift)", kind: "V",
             canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
@@ -442,13 +413,13 @@ public enum Capabilities {
             canDecode: true, canEncode: true, isIntraOnly: false, isLossy: false, isLossless: true),
         .init(
             name: "alias_pix", description: "Alias/Wavefront PIX image (pure Swift)", kind: "V",
-            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "wbmp", description: "WBMP (Wireless Application Protocol Bitmap, pure Swift)", kind: "V",
-            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "xbm", description: "XBM (X BitMap) image (pure Swift)", kind: "V",
-            canDecode: false, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
             name: "adpcm_ima_qt", description: "ADPCM IMA QuickTime (pure Swift)", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
@@ -477,26 +448,26 @@ public enum Capabilities {
             name: "cbd2_dpcm", description: "DPCM Cuberoot-Delta-Exact (pure Swift)", kind: "A",
             canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
-            name: "adpcm_g726", description: "G.726 ADPCM (pure Swift)", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "adpcm_g726", description: "ITU-T G.726 32kbps ADPCM (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
-            name: "dts", description: "DCA (DTS Coherent Acoustics) bitstream parser", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "tta", description: "TTA (True Audio, pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "theora", description: "Theora bitstream parser (Ogg)", kind: "V",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "wavpack", description: "WavPack lossless audio (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "truehd", description: "TrueHD bitstream parser", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: false, isLossless: true),
+            name: "adpcm_g722", description: "ITU-T G.722 wideband ADPCM (pure Swift)", kind: "A",
+            canDecode: true, canEncode: true, isIntraOnly: false, isLossy: true, isLossless: false),
         .init(
-            name: "vorbis", description: "Vorbis bitstream parser (Ogg)", kind: "A",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "huffyuv", description: "HuffYUV lossless RGB/RGBA video (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "vp8", description: "On2 VP8 bitstream parser (IVF/WebM)", kind: "V",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "sgi", description: "SGI image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
         .init(
-            name: "vp9", description: "Google VP9 bitstream parser (IVF/WebM)", kind: "V",
-            canDecode: true, canEncode: false, isIntraOnly: false, isLossy: true, isLossless: false),
+            name: "pcx", description: "PC Paintbrush PCX image (pure Swift)", kind: "V",
+            canDecode: true, canEncode: true, isIntraOnly: true, isLossy: false, isLossless: true),
     ]
 
     public static let filters: [FilterInfo] = [
@@ -834,6 +805,63 @@ public enum Capabilities {
             description: "Detect mean and peak volume in audio stream."),
         .init(name: "vstack", signature: "N->V", description: "Stack video inputs vertically."),
         .init(name: "yadif", signature: "V->V", description: "Deinterlace the input image."),
+        // v1.4 Apple Silicon Creator Video, Audio, Complex & FIR Source Filters
+        .init(name: "afdelaysrc", signature: "|->A", description: "Generate a fractional delay FIR filter."),
+        .init(name: "afirsrc", signature: "|->A", description: "Generate a FIR coefficients audio stream."),
+        .init(name: "amplify", signature: "V->V", description: "Amplify changes between successive video frames."),
+        .init(
+            name: "anlmdn", signature: "A->A", description: "Reduce broadband noise from stream using Non-Local Means."),
+        .init(name: "anlms", signature: "AA->A", description: "Apply Normalized Least-Mean-Squares adaptive filter."),
+        .init(name: "anullsink", signature: "A->|", description: "Do absolutely nothing with the input audio."),
+        .init(
+            name: "aspectralstats", signature: "A->A",
+            description: "Show frequency domain statistics about audio frames."),
+        .init(name: "atadenoise", signature: "V->V", description: "Apply an Adaptive Temporal Averaging Denoiser."),
+        .init(name: "channelmap", signature: "A->A", description: "Remap audio channels."),
+        .init(name: "chromanr", signature: "V->V", description: "Reduce chrominance noise."),
+        .init(
+            name: "colorhold", signature: "V->V",
+            description: "Turns a certain color range into gray while keeping target color."),
+        .init(name: "deblock", signature: "V->V", description: "Deblock video."),
+        .init(name: "deflicker", signature: "V->V", description: "Remove temporal frame luminance variations."),
+        .init(name: "firequalizer", signature: "A->A", description: "Finite Impulse Response Equalizer via vDSP_conv."),
+        .init(name: "mcompand", signature: "A->A", description: "Multiband Compress or expand audio dynamic range."),
+        .init(name: "nullsink", signature: "V->|", description: "Do absolutely nothing with the input video."),
+        .init(name: "perspective", signature: "V->V", description: "Correct the perspective of video."),
+        .init(name: "reverse", signature: "V->V", description: "Reverse a clip."),
+        .init(name: "showspectrum", signature: "A->V", description: "Convert input audio to a spectrum video output."),
+        .init(
+            name: "showspectrumpic", signature: "A->V",
+            description: "Convert input audio to a spectrum video output single picture."),
+        .init(name: "showvolume", signature: "A->V", description: "Convert input audio volume to video output."),
+        .init(
+            name: "showwavespic", signature: "A->V",
+            description: "Convert input audio to a video output single picture."),
+        .init(name: "sidechaincompress", signature: "AA->A", description: "Sidechain compressor."),
+        .init(name: "sidechaingate", signature: "AA->A", description: "Audio sidechain gate."),
+        .init(
+            name: "super2xsai", signature: "V->V",
+            description: "Scale the input by 2x using the Super2xSaI pixel art algorithm."),
+        .init(
+            name: "superequalizer", signature: "A->A", description: "Apply 18 band equalization filter via vDSP.Biquad."
+        ),
+        .init(name: "swaprect", signature: "V->V", description: "Swap 2 rectangular objects in video."),
+        .init(name: "tblend", signature: "V->V", description: "Blend successive frames."),
+        .init(name: "tile", signature: "V->V", description: "Tile several successive frames together."),
+        .init(name: "tmedian", signature: "V->V", description: "Pick median pixels from successive frames."),
+        .init(name: "tmix", signature: "V->V", description: "Mix successive video frames."),
+        .init(name: "tpad", signature: "V->V", description: "Temporally pad video frames."),
+        .init(name: "trim", signature: "V->V", description: "Pick one continuous section from the input."),
+        .init(name: "v360", signature: "V->V", description: "Convert 360 projections of video."),
+        .init(name: "vectorscope", signature: "V->V", description: "Video vectorscope."),
+        .init(name: "waveform", signature: "V->V", description: "Video waveform monitor."),
+        .init(name: "xbr", signature: "V->V", description: "Scale the input using xBR algorithm."),
+        .init(
+            name: "xpsnr", signature: "VV->V",
+            description: "Calculate the extended perceptually weighted PSNR between two video streams."),
+        .init(name: "xstack", signature: "N->V", description: "Stack video inputs into custom layout."),
+        .init(name: "yaepblur", signature: "V->V", description: "Yet another edge preserving blur filter."),
+        .init(name: "zoompan", signature: "V->V", description: "Apply Zoom & Pan effect via Accelerate vImage."),
     ]
 
     public static func renderVersion(toolName: String) -> String {
@@ -951,81 +979,14 @@ public enum Capabilities {
     }
 
     public static func renderProtocols() -> String {
-        """
-        Supported file protocols:
-        Input:
-          async
-          cache
-          concat
-          concatf
-          crypto
-          data
-          dtls
-          fd
-          ffrtmpcrypt
-          ffrtmphttp
-          file
-          ftp
-          gopher
-          gophers
-          http
-          httpproxy
-          https
-          ipfs
-          ipns
-          md5
-          mmsh
-          mmst
-          pipe
-          rtmp
-          rtmpe
-          rtmps
-          rtmpt
-          rtmpte
-          rtmpts
-          rtp
-          rtsp
-          sha256
-          shared
-          srtp
-          subfile
-          tcp
-          tls
-          udp
-          udplite
-          unix
-        Output:
-          crypto
-          dtls
-          fd
-          ffrtmpcrypt
-          ffrtmphttp
-          file
-          ftp
-          gopher
-          gophers
-          http
-          httpproxy
-          https
-          icecast
-          md5
-          pipe
-          prompeg
-          rtmp
-          rtmpe
-          rtmps
-          rtmpt
-          rtmpte
-          rtmpts
-          rtp
-          sha256
-          srtp
-          tcp
-          tee
-          tls
-          udp
-          udplite
-          unix
-        """
+        var lines = ["Supported file protocols:", "Input:"]
+        for proto in ProtocolIO.supportedInputProtocols {
+            lines.append("  \(proto)")
+        }
+        lines.append("Output:")
+        for proto in ProtocolIO.supportedOutputProtocols {
+            lines.append("  \(proto)")
+        }
+        return lines.joined(separator: "\n")
     }
 }

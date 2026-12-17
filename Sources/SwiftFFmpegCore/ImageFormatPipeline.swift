@@ -161,8 +161,9 @@ public enum NetpbmImage {
 
 public enum ImageFormatPipeline {
     public static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "tiff", "tif", "heic", "bmp", "gif", "webp", "ppm", "pgm", "pam",
-        "image2",
+        "png", "jpg", "jpeg", "tiff", "tif", "heic", "bmp", "gif", "webp",
+        "ppm", "pgm", "pam", "pbm", "qoi", "tga", "targa", "ff", "farbfeld", "pfm",
+        "hdr", "phm", "xbm", "wbmp", "alias_pix", "pix", "sgi", "rgb", "pcx", "image2",
     ]
 
     public static func decodeImageFramesBGRA(url: URL) throws -> [vImage.PixelBuffer<
@@ -171,6 +172,58 @@ public enum ImageFormatPipeline {
         let ext = url.pathExtension.lowercased()
         if ["ppm", "pgm", "pam"].contains(ext) {
             return [try NetpbmImage.decodeBGRA(url: url)]
+        }
+        if ext == "qoi" {
+            let img = try V08Formats.decodeQOI(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: img.width * img.height * 4)
+            if img.channels == 4 {
+                rgba = img.pixels
+            } else {
+                for i in 0..<(img.width * img.height) {
+                    rgba[i * 4 + 0] = img.pixels[i * 3 + 0]
+                    rgba[i * 4 + 1] = img.pixels[i * 3 + 1]
+                    rgba[i * 4 + 2] = img.pixels[i * 3 + 2]
+                    rgba[i * 4 + 3] = 255
+                }
+            }
+            return [VideoFilterProcessor.makeBGRAFromPackedRGBA(rgba, width: img.width, height: img.height)]
+        }
+        if let decoded = try? decodePureSwiftImageIfSupported(url: url, ext: ext) {
+            return [
+                VideoFilterProcessor.makeBGRAFromPackedRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+            ]
+        }
+        if ext == "ff" || ext == "farbfeld" {
+            let img = try V09Formats.decodeFarbfeld(try Data(contentsOf: url))
+            let rgba = img.rgba16.map { UInt8($0 >> 8) }
+            return [VideoFilterProcessor.makeBGRAFromPackedRGBA(rgba, width: img.width, height: img.height)]
+        }
+        if let decoded = try? decodePureSwiftImageIfSupported(url: url, ext: ext) {
+            return [
+                VideoFilterProcessor.makeBGRAFromPackedRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+            ]
+        }
+        if ext == "pfm" {
+            let img = try V10Formats.decodePFM(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: img.width * img.height * 4)
+            for i in 0..<(img.width * img.height) {
+                if img.isColor {
+                    rgba[i * 4 + 0] = UInt8(max(0, min(255, Int((img.pixels[i * 3 + 0] * 255.0).rounded()))))
+                    rgba[i * 4 + 1] = UInt8(max(0, min(255, Int((img.pixels[i * 3 + 1] * 255.0).rounded()))))
+                    rgba[i * 4 + 2] = UInt8(max(0, min(255, Int((img.pixels[i * 3 + 2] * 255.0).rounded()))))
+                } else {
+                    let g = UInt8(max(0, min(255, Int((img.pixels[i] * 255.0).rounded()))))
+                    rgba[i * 4 + 0] = g
+                    rgba[i * 4 + 1] = g
+                    rgba[i * 4 + 2] = g
+                }
+            }
+            return [VideoFilterProcessor.makeBGRAFromPackedRGBA(rgba, width: img.width, height: img.height)]
+        }
+        if let decoded = try? decodePureSwiftImageIfSupported(url: url, ext: ext) {
+            return [
+                VideoFilterProcessor.makeBGRAFromPackedRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+            ]
         }
 
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
@@ -207,6 +260,33 @@ public enum ImageFormatPipeline {
             frames.append(VideoFilterProcessor.unpremultiply(pb))
         }
         return frames
+    }
+
+    private static func decodePureSwiftImageIfSupported(
+        url: URL, ext: String
+    ) throws -> ImageDecoders.DecodedImage? {
+        switch ext {
+        case "tga", "targa":
+            return try ImageDecoders.decodeTGA(try Data(contentsOf: url))
+        case "pbm":
+            return try ImageDecoders.decodePBM(try Data(contentsOf: url))
+        case "hdr":
+            return try ImageDecoders.decodeRadianceHDRToRGBA(try Data(contentsOf: url))
+        case "phm":
+            return try ImageDecoders.decodePHMToRGBA(try Data(contentsOf: url))
+        case "xbm":
+            return try ImageDecoders.decodeXBM(try Data(contentsOf: url))
+        case "wbmp":
+            return try ImageDecoders.decodeWBMP(try Data(contentsOf: url))
+        case "alias_pix", "pix":
+            return try ImageDecoders.decodeAliasPIX(try Data(contentsOf: url))
+        case "sgi", "rgb":
+            return try ImageDecoders.decodeSGI(try Data(contentsOf: url))
+        case "pcx":
+            return try ImageDecoders.decodePCX(try Data(contentsOf: url))
+        default:
+            return nil
+        }
     }
 
     public static func encodeAnimatedGIF(

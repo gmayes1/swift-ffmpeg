@@ -99,6 +99,7 @@ public enum AVIContainer {
             switch info.videoFourCC.uppercased() {
             case "H264", "AVC1", "X264": "h264"
             case "HEVC", "HVC1": "hevc"
+            case "HFYU": "huffyuv"
             default: "mjpeg"
             }
 

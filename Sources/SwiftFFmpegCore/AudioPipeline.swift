@@ -22,6 +22,21 @@ public enum AudioSampleFormat: String, Sendable {
     case mulaw
     case alaw
     case imaAdpcm
+    case u16le
+    case u16be
+    case u24le
+    case u24be
+    case u32le
+    case u32be
+    case f16le
+    case f24le
+    case s24daud
+    case msAdpcm
+    case yamahaAdpcm
+    case roqDpcm
+    case dfpwm
+    case g726
+    case g722
 
     public init?(ffmpegFormat: String) {
         switch ffmpegFormat.lowercased() {
@@ -40,28 +55,44 @@ public enum AudioSampleFormat: String, Sendable {
         case "mulaw", "pcm_mulaw": self = .mulaw
         case "alaw", "pcm_alaw": self = .alaw
         case "adpcm_ima_wav", "ima_adpcm", "imaadpcm": self = .imaAdpcm
+        case "u16le", "pcm_u16le": self = .u16le
+        case "u16be", "pcm_u16be": self = .u16be
+        case "u24le", "pcm_u24le": self = .u24le
+        case "u24be", "pcm_u24be": self = .u24be
+        case "u32le", "pcm_u32le": self = .u32le
+        case "u32be", "pcm_u32be": self = .u32be
+        case "f16le", "pcm_f16le": self = .f16le
+        case "f24le", "pcm_f24le": self = .f24le
+        case "s24daud", "pcm_s24daud": self = .s24daud
+        case "adpcm_ms": self = .msAdpcm
+        case "adpcm_yamaha": self = .yamahaAdpcm
+        case "roq_dpcm": self = .roqDpcm
+        case "dfpwm": self = .dfpwm
+        case "adpcm_g726", "g726": self = .g726
+        case "adpcm_g722", "g722": self = .g722
         default: return nil
         }
     }
 
     public var bitDepth: Int {
         switch self {
-        case .u8, .s8, .mulaw, .alaw: 8
-        case .imaAdpcm: 4
-        case .s16le, .s16be: 16
-        case .s24le, .s24be: 24
-        case .s32le, .s32be, .f32le, .f32be: 32
+        case .dfpwm: 1
+        case .imaAdpcm, .msAdpcm, .yamahaAdpcm, .g726, .g722: 4
+        case .u8, .s8, .mulaw, .alaw, .roqDpcm: 8
+        case .s16le, .s16be, .u16le, .u16be, .f16le: 16
+        case .s24le, .s24be, .u24le, .u24be, .f24le, .s24daud: 24
+        case .s32le, .s32be, .u32le, .u32be, .f32le, .f32be: 32
         case .f64le, .f64be: 64
         }
     }
 
     public var isFloat: Bool {
-        self == .f32le || self == .f32be || self == .f64le || self == .f64be
+        self == .f16le || self == .f24le || self == .f32le || self == .f32be || self == .f64le || self == .f64be
     }
 
     public var isBigEndian: Bool {
         switch self {
-        case .s16be, .s24be, .s32be, .f32be, .f64be: true
+        case .s16be, .u16be, .s24be, .u24be, .s24daud, .s32be, .u32be, .f32be, .f64be: true
         default: false
         }
     }
@@ -120,7 +151,8 @@ public enum AudioPipeline {
                 switch src {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                     .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
-                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
+                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
+                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
                     (r, c, d)
                 default: (44_100, 1, 5.0)
                 }
@@ -225,10 +257,190 @@ public enum AudioPipeline {
         channels: Int?,
         outputFD: FileDescriptor
     ) async throws {
-        let probeDSP = AudioDSPProcessor(
-            filters: filters, sampleRate: Double(sampleRate ?? 48_000), channels: channels ?? 2)
+        // Handle raw PCM / ADPCM / DPCM / DFPWM input formats directly
+        if let inFmtStr = job.inputFormat, let inFmt = AudioSampleFormat(ffmpegFormat: inFmtStr) {
+            let rawData = try Data(contentsOf: URL(filePath: job.inputPath))
+            var samples = try decodeRawAudioBytes(rawData, format: inFmt)
+            let srcRate = sampleRate ?? 48_000
+            let srcCh = channels ?? 1
+            let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(srcRate), channels: srcCh)
+            if !dsp.isIdentity {
+                dsp.process(&samples)
+                samples.append(contentsOf: dsp.flush())
+            }
+            var scratch = PCMWriteScratch()
+            if !samples.isEmpty {
+                try samples.withUnsafeBufferPointer { buf in
+                    guard let ptr = buf.baseAddress else { return }
+                    try writeConvertedFloatSamples(
+                        floatPtr: ptr,
+                        sampleCount: buf.count,
+                        volumeGain: 1.0,
+                        targetFormat: targetFormat,
+                        scratch: &scratch,
+                        outputFD: outputFD
+                    )
+                }
+            }
+            return
+        }
+
         let isLocalFile = !job.inputPath.hasPrefix("http://") && !job.inputPath.hasPrefix("https://")
         let ext = URL(filePath: job.inputPath).pathExtension.lowercased()
+
+        // Direct pure-Swift WavPack (.wv) decode (bit-exact for native u8/s16le/s24le)
+        if isLocalFile && (job.inputFormat == "wv" || job.inputFormat == "wavpack" || ext == "wv") {
+            let wvBytes = try Data(contentsOf: URL(filePath: job.inputPath))
+            let decoded = try WavPackCodec.decode(wvBytes)
+            let srcRate = decoded.info.sampleRate
+            let srcCh = decoded.info.channels
+            let outRate = sampleRate ?? srcRate
+            let outCh = channels ?? srcCh
+            let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(outRate), channels: outCh)
+            let matchesNativePCM =
+                (decoded.info.bytesPerSample == 1 && targetFormat == .u8)
+                || (decoded.info.bytesPerSample == 2 && targetFormat == .s16le)
+                || (decoded.info.bytesPerSample == 3 && targetFormat == .s24le)
+            if matchesNativePCM
+                && outRate == srcRate
+                && outCh == srcCh
+                && dsp.isIdentity
+                && job.startTimeSeconds == nil
+                && job.durationSeconds == nil
+                && job.toTimeSeconds == nil
+                && job.maxAudioFrames == nil
+            {
+                let rawPCM = decoded.toRawPCMBytes()
+                try rawPCM.withUnsafeBytes { raw in
+                    try RawPixelPipeline.writeAll(raw, to: outputFD)
+                }
+                return
+            }
+
+            var samples = decoded.toFloatSamples()
+            let startFrame = max(0, Int(((job.startTimeSeconds ?? 0.0) * Double(srcRate)).rounded()))
+            let totalFrames = decoded.info.totalSamples
+            let endFrame: Int
+            if let dur = job.durationSeconds {
+                endFrame = min(totalFrames, startFrame + Int((dur * Double(srcRate)).rounded()))
+            } else if let toSec = job.toTimeSeconds {
+                endFrame = min(totalFrames, Int((toSec * Double(srcRate)).rounded()))
+            } else {
+                endFrame = totalFrames
+            }
+            if startFrame > 0 || endFrame < totalFrames {
+                let lo = min(samples.count, startFrame * srcCh)
+                let hi = max(lo, min(samples.count, endFrame * srcCh))
+                samples = Array(samples[lo..<hi])
+            }
+            if outRate != srcRate || outCh != srcCh {
+                samples = try resampleFloatSamples(
+                    samples, fromRate: srcRate, fromChannels: srcCh, toRate: outRate, toChannels: outCh)
+            }
+            if !dsp.isIdentity {
+                dsp.process(&samples)
+                samples.append(contentsOf: dsp.flush())
+            }
+            var scratch = PCMWriteScratch()
+            if !samples.isEmpty {
+                try samples.withUnsafeBufferPointer { buf in
+                    guard let ptr = buf.baseAddress else { return }
+                    try writeConvertedFloatSamples(
+                        floatPtr: ptr,
+                        sampleCount: buf.count,
+                        volumeGain: 1.0,
+                        targetFormat: targetFormat,
+                        scratch: &scratch,
+                        outputFD: outputFD
+                    )
+                }
+            }
+            return
+        }
+
+        // Direct pure-Swift TTA1 decode (bit-exact for native u8/s16le/s24le without float conversion)
+        if isLocalFile && (job.inputFormat == "tta" || ext == "tta") {
+            let ttaBytes = try Data(contentsOf: URL(filePath: job.inputPath))
+            let decoded = try TTACodec.decode(ttaBytes)
+            let srcRate = decoded.header.sampleRate
+            let srcCh = decoded.header.channels
+            let outRate = sampleRate ?? srcRate
+            let outCh = channels ?? srcCh
+            let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(outRate), channels: outCh)
+            let matchesNativePCM =
+                (decoded.header.bytesPerSample == 1 && targetFormat == .u8)
+                || (decoded.header.bytesPerSample == 2 && targetFormat == .s16le)
+                || (decoded.header.bytesPerSample == 3 && targetFormat == .s24le)
+            if matchesNativePCM
+                && outRate == srcRate
+                && outCh == srcCh
+                && dsp.isIdentity
+                && job.startTimeSeconds == nil
+                && job.durationSeconds == nil
+                && job.toTimeSeconds == nil
+                && job.maxAudioFrames == nil
+            {
+                let rawPCM = decoded.toRawPCMBytes()
+                try rawPCM.withUnsafeBytes { raw in
+                    try RawPixelPipeline.writeAll(raw, to: outputFD)
+                }
+                return
+            }
+
+            var samples = decoded.toFloatSamples()
+            let startFrame = max(0, Int(((job.startTimeSeconds ?? 0.0) * Double(srcRate)).rounded()))
+            let totalFrames = decoded.header.dataLength
+            let endFrame: Int
+            if let dur = job.durationSeconds {
+                endFrame = min(totalFrames, startFrame + Int((dur * Double(srcRate)).rounded()))
+            } else if let toSec = job.toTimeSeconds {
+                endFrame = min(totalFrames, Int((toSec * Double(srcRate)).rounded()))
+            } else {
+                endFrame = totalFrames
+            }
+            if startFrame > 0 || endFrame < totalFrames {
+                let lo = min(samples.count, startFrame * srcCh)
+                let hi = max(lo, min(samples.count, endFrame * srcCh))
+                samples = Array(samples[lo..<hi])
+            }
+            if outRate != srcRate || outCh != srcCh {
+                samples = try resampleFloatSamples(
+                    samples,
+                    fromRate: srcRate,
+                    fromChannels: srcCh,
+                    toRate: outRate,
+                    toChannels: outCh
+                )
+            }
+            if !dsp.isIdentity {
+                dsp.process(&samples)
+                samples.append(contentsOf: dsp.flush())
+            }
+            if let maxF = job.maxAudioFrames {
+                let maxSamples = max(0, maxF * outCh)
+                if samples.count > maxSamples {
+                    samples = Array(samples.prefix(maxSamples))
+                }
+            }
+            var scratch = PCMWriteScratch()
+            if !samples.isEmpty {
+                try samples.withUnsafeBufferPointer { buf in
+                    guard let ptr = buf.baseAddress else { return }
+                    try writeConvertedFloatSamples(
+                        floatPtr: ptr,
+                        sampleCount: buf.count,
+                        volumeGain: 1.0,
+                        targetFormat: targetFormat,
+                        scratch: &scratch,
+                        outputFD: outputFD
+                    )
+                }
+            }
+            return
+        }
+
+        let probeDSP = AudioDSPProcessor(
+            filters: filters, sampleRate: Double(sampleRate ?? 48_000), channels: channels ?? 2)
         let canUseFastAVAudioFile =
             isLocalFile
             && ["wav", "aif", "aiff", "caf"].contains(ext)
@@ -288,7 +500,8 @@ public enum AudioPipeline {
                 switch src {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                     .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
-                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
+                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
+                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
                     (r, c, d)
                 default: throw FFmpegError.mediaFailure("lavfi source '\(input.path)' is not audio.")
                 }
@@ -300,6 +513,45 @@ public enum AudioPipeline {
                     raw,
                     fromRate: srcRate,
                     fromChannels: srcChannels,
+                    toRate: sampleRate,
+                    toChannels: channels
+                )
+            }
+            return raw
+        }
+
+        if let inFmtStr = input.format, let inFmt = AudioSampleFormat(ffmpegFormat: inFmtStr) {
+            let rawData = try Data(contentsOf: URL(filePath: input.path))
+            return try decodeRawAudioBytes(rawData, format: inFmt)
+        }
+
+        if input.format == "wv" || input.format == "wavpack"
+            || URL(filePath: input.path).pathExtension.lowercased() == "wv"
+        {
+            let wvBytes = try Data(contentsOf: URL(filePath: input.path))
+            let decoded = try WavPackCodec.decode(wvBytes)
+            let raw = decoded.toFloatSamples()
+            if decoded.info.sampleRate != sampleRate || decoded.info.channels != channels {
+                return try resampleFloatSamples(
+                    raw,
+                    fromRate: decoded.info.sampleRate,
+                    fromChannels: decoded.info.channels,
+                    toRate: sampleRate,
+                    toChannels: channels
+                )
+            }
+            return raw
+        }
+
+        if input.format == "tta" || URL(filePath: input.path).pathExtension.lowercased() == "tta" {
+            let ttaBytes = try Data(contentsOf: URL(filePath: input.path))
+            let decoded = try TTACodec.decode(ttaBytes)
+            let raw = decoded.toFloatSamples()
+            if decoded.header.sampleRate != sampleRate || decoded.header.channels != channels {
+                return try resampleFloatSamples(
+                    raw,
+                    fromRate: decoded.header.sampleRate,
+                    fromChannels: decoded.header.channels,
                     toRate: sampleRate,
                     toChannels: channels
                 )
@@ -857,6 +1109,184 @@ public enum AudioPipeline {
             try encoded.withUnsafeBytes { raw in
                 try RawPixelPipeline.writeAll(raw, to: outputFD)
             }
+        case .u16le, .u16be:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded =
+                targetFormat == .u16le
+                ? AdditionalCodecs.encodeU16LE(pcm16) : V10Codecs.encodeU16BE(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .u24le, .u24be:
+            let pcm24 = (0..<sampleCount).map { i -> Int32 in
+                Int32((min(max(Double(scratch.scaled[i]), -1.0), 1.0) * 8_388_607.0).rounded())
+            }
+            let encoded =
+                targetFormat == .u24le
+                ? V09Codecs.encodeU24LE(pcm24) : V10Codecs.encodeU24BE(pcm24)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .u32le, .u32be:
+            let pcm32 = (0..<sampleCount).map { i -> Int32 in
+                Int32((min(max(Double(scratch.scaled[i]), -1.0), 1.0) * 2_147_483_647.0).rounded())
+            }
+            let encoded =
+                targetFormat == .u32le
+                ? V09Codecs.encodeU32LE(pcm32) : V10Codecs.encodeU32BE(pcm32)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .f16le:
+            let encoded = UniversalCodecs.encodeFloat16LE(Array(scratch.scaled.prefix(sampleCount)))
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .f24le:
+            let encoded = V13CodecsAndFormats.encodeFloat24LE(Array(scratch.scaled.prefix(sampleCount)))
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .s24daud:
+            let pcm24 = (0..<sampleCount).map { i -> Int32 in
+                Int32((min(max(Double(scratch.scaled[i]), -1.0), 1.0) * 8_388_607.0).rounded())
+            }
+            let encoded = V13CodecsAndFormats.encodeS24DAUD(pcm24)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .msAdpcm:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = AdditionalCodecs.encodeMSADPCMMono(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .yamahaAdpcm:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = V10Codecs.encodeYamahaADPCM(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .roqDpcm:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = V08Codecs.encodeRoQDPCMMono(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .dfpwm:
+            let pcm8 = (0..<sampleCount).map { i -> Int8 in
+                Int8((min(max(scratch.scaled[i], -1.0), 1.0) * 127.0).rounded())
+            }
+            let encoded = UniversalCodecs.encodeDFPWM(pcm8)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .g726:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = V13CodecsAndFormats.encodeADPCMG726FourBit(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .g722:
+            let pcm16 = (0..<sampleCount).map { i -> Int16 in
+                Int16((min(max(scratch.scaled[i], -1.0), 1.0) * 32767.0).rounded())
+            }
+            let encoded = G722Codec.encode(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        }
+    }
+
+    public static func decodeRawAudioBytes(_ data: Data, format: AudioSampleFormat) throws -> [Float] {
+        switch format {
+        case .u8:
+            return data.map { (Float($0) - 128.0) / 128.0 }
+        case .s8:
+            return data.map { Float(Int8(bitPattern: $0)) / 128.0 }
+        case .s16le, .s16be:
+            let n = data.count / 2
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                let raw =
+                    format == .s16le
+                    ? (UInt16(data[i * 2]) | (UInt16(data[i * 2 + 1]) << 8))
+                    : ((UInt16(data[i * 2]) << 8) | UInt16(data[i * 2 + 1]))
+                out[i] = Float(Int16(bitPattern: raw)) / 32768.0
+            }
+            return out
+        case .u16le:
+            return AdditionalCodecs.decodeU16LE(data).map { Float($0) / 32768.0 }
+        case .u16be:
+            return V10Codecs.decodeU16BE(data).map { Float($0) / 32768.0 }
+        case .s24le, .s24be:
+            let n = data.count / 3
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                var v: UInt32 =
+                    format == .s24le
+                    ? (UInt32(data[i * 3]) | (UInt32(data[i * 3 + 1]) << 8) | (UInt32(data[i * 3 + 2]) << 16))
+                    : ((UInt32(data[i * 3]) << 16) | (UInt32(data[i * 3 + 1]) << 8) | UInt32(data[i * 3 + 2]))
+                if (v & 0x800000) != 0 { v |= 0xFF00_0000 }
+                out[i] = Float(Int32(bitPattern: v)) / 8_388_608.0
+            }
+            return out
+        case .u24le:
+            return V09Codecs.decodeU24LE(data).map { Float($0) / 8_388_608.0 }
+        case .u24be:
+            return V10Codecs.decodeU24BE(data).map { Float($0) / 8_388_608.0 }
+        case .s24daud:
+            return V13CodecsAndFormats.decodeS24DAUD(data).map { Float($0) / 8_388_608.0 }
+        case .s32le, .s32be:
+            let n = data.count / 4
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                let raw: UInt32 =
+                    format == .s32le
+                    ? (UInt32(data[i * 4]) | (UInt32(data[i * 4 + 1]) << 8)
+                        | (UInt32(data[i * 4 + 2]) << 16) | (UInt32(data[i * 4 + 3]) << 24))
+                    : ((UInt32(data[i * 4]) << 24) | (UInt32(data[i * 4 + 1]) << 16)
+                        | (UInt32(data[i * 4 + 2]) << 8) | UInt32(data[i * 4 + 3]))
+                out[i] = Float(Double(Int32(bitPattern: raw)) / 2_147_483_648.0)
+            }
+            return out
+        case .u32le:
+            return V09Codecs.decodeU32LE(data).map { Float(Double($0) / 2_147_483_648.0) }
+        case .u32be:
+            return V10Codecs.decodeU32BE(data).map { Float(Double($0) / 2_147_483_648.0) }
+        case .f16le:
+            return UniversalCodecs.decodeFloat16LE(data)
+        case .f24le:
+            return V13CodecsAndFormats.decodeFloat24LE(data)
+        case .f32le, .f32be:
+            let n = data.count / 4
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                let raw: UInt32 =
+                    format == .f32le
+                    ? (UInt32(data[i * 4]) | (UInt32(data[i * 4 + 1]) << 8)
+                        | (UInt32(data[i * 4 + 2]) << 16) | (UInt32(data[i * 4 + 3]) << 24))
+                    : ((UInt32(data[i * 4]) << 24) | (UInt32(data[i * 4 + 1]) << 16)
+                        | (UInt32(data[i * 4 + 2]) << 8) | UInt32(data[i * 4 + 3]))
+                out[i] = Float(bitPattern: raw)
+            }
+            return out
+        case .f64le, .f64be:
+            let n = data.count / 8
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                var bits: UInt64 = 0
+                for b in 0..<8 {
+                    let byte = UInt64(data[i * 8 + b])
+                    bits |= format == .f64le ? (byte << (b * 8)) : (byte << ((7 - b) * 8))
+                }
+                out[i] = Float(Double(bitPattern: bits))
+            }
+            return out
+        case .mulaw:
+            return data.map { Float(PureSwiftAudioCodecs.decodeMuLawSample($0)) / 32768.0 }
+        case .alaw:
+            return data.map { Float(PureSwiftAudioCodecs.decodeALawSample($0)) / 32768.0 }
+        case .imaAdpcm:
+            return PureSwiftAudioCodecs.decodeIMAADPCM(data).map { Float($0) / 32768.0 }
+        case .msAdpcm:
+            return try AdditionalCodecs.decodeMSADPCMMono(data).map { Float($0) / 32768.0 }
+        case .yamahaAdpcm:
+            return V10Codecs.decodeYamahaADPCM(data).map { Float($0) / 32768.0 }
+        case .roqDpcm:
+            return V08Codecs.decodeRoQDPCMMono(data).map { Float($0) / 32768.0 }
+        case .dfpwm:
+            return UniversalCodecs.decodeDFPWM(data).map { Float($0) / 128.0 }
+        case .g726:
+            return V13CodecsAndFormats.decodeADPCMG726FourBit(data).map { Float($0) / 32768.0 }
+        case .g722:
+            return G722Codec.decode(data).map { Float($0) / 32768.0 }
         }
     }
 

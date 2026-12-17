@@ -1,3 +1,4 @@
+import CommonCrypto
 import CryptoKit
 import Darwin
 import Foundation
@@ -103,43 +104,220 @@ public enum FFmpegProtocols {
         NWParameters(dtls: NWProtocolTLS.Options(), udp: NWProtocolUDP.Options())
     }
 
-    // MARK: - srtp: RFC 3711 SRTP Packet Auth/Encryption (AES-CTR + HMAC-SHA1-80)
+    // MARK: - srtp: RFC 3711 SRTP Packet Auth/Encryption (AES-128-CM + HMAC-SHA1-80)
 
+    private static func aes128EncryptBlock(_ block: [UInt8], key: Data) throws -> [UInt8] {
+        guard block.count == 16, key.count == 16 else {
+            throw FFmpegError.invalidArguments("AES-128 block and key must both be 16 bytes")
+        }
+        var out = [UInt8](repeating: 0, count: 16)
+        var outLen = 0
+        let status = key.withUnsafeBytes { keyPtr in
+            block.withUnsafeBytes { inPtr in
+                out.withUnsafeMutableBytes { outPtr in
+                    CCCrypt(
+                        CCOperation(kCCEncrypt),
+                        CCAlgorithm(kCCAlgorithmAES),
+                        CCOptions(kCCOptionECBMode),
+                        keyPtr.baseAddress,
+                        kCCKeySizeAES128,
+                        nil,
+                        inPtr.baseAddress,
+                        16,
+                        outPtr.baseAddress,
+                        16,
+                        &outLen
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess && outLen == 16 else {
+            throw FFmpegError.mediaFailure("CommonCrypto AES-128 ECB failed (status \(status))")
+        }
+        return out
+    }
+
+    /// RFC 3711 §4.1.1 AES-CM keystream XOR with 128-bit IV (`iv = (salt << 16) XOR (SSRC << 64) XOR (index << 16)`).
+    private static func applySRTPAESCM(
+        payload: [UInt8],
+        sessionKey: Data,
+        iv16: [UInt8]
+    ) throws -> Data {
+        var out = Data(capacity: payload.count)
+        var counterBlock = iv16
+        var offset = 0
+        var blockCounter: UInt16 = 0
+        while offset < payload.count {
+            counterBlock[14] = UInt8((blockCounter >> 8) & 0xFF)
+            counterBlock[15] = UInt8(blockCounter & 0xFF)
+            let ks = try aes128EncryptBlock(counterBlock, key: sessionKey)
+            let chunk = min(16, payload.count - offset)
+            for i in 0..<chunk {
+                out.append(payload[offset + i] ^ ks[i])
+            }
+            offset += chunk
+            blockCounter &+= 1
+        }
+        return out
+    }
+
+    /// RFC 3711 §4.3.1 SRTP Key Derivation Function (AES-128-CM PRF).
+    /// Returns `(cipherKey (16B), authKey (20B), sessionSalt (14B))` matching RFC 3711 Appendix B.3.
+    public static func deriveSRTPSessionKeys(
+        masterKey: Data,
+        masterSalt: Data,
+        packetIndex: UInt64 = 0,
+        keyDerivationRate: UInt64 = 0
+    ) throws -> (cipherKey: Data, authKey: Data, sessionSalt: Data) {
+        guard masterKey.count == 16, masterSalt.count == 14 else {
+            throw FFmpegError.invalidArguments("SRTP KDF requires 16-byte masterKey and 14-byte masterSalt")
+        }
+        let saltBytes = [UInt8](masterSalt)
+        let r: UInt64 = keyDerivationRate == 0 ? 0 : (packetIndex / keyDerivationRate)
+
+        func derive(label: UInt8, length: Int) throws -> Data {
+            // key_id = label || r (7 bytes: label at byte 7, 48-bit r at bytes 8..13)
+            var x = [UInt8](repeating: 0, count: 16)
+            for i in 0..<14 { x[i] = saltBytes[i] }
+            x[7] ^= label
+            for i in 0..<6 {
+                let shift = (5 - i) * 8
+                x[8 + i] ^= UInt8((r >> shift) & 0xFF)
+            }
+            let zeros = [UInt8](repeating: 0, count: length)
+            return try applySRTPAESCM(payload: zeros, sessionKey: masterKey, iv16: x)
+        }
+
+        let kE = try derive(label: 0x00, length: 16)
+        let kA = try derive(label: 0x01, length: 20)
+        let kS = try derive(label: 0x02, length: 14)
+        return (kE, kA, kS)
+    }
+
+    private static func makeSRTPIV(sessionSalt14: [UInt8], ssrc: UInt32, packetIndex48: UInt64) -> [UInt8] {
+        // RFC 3711 §4.1.1: IV = (k_s * 2^16) XOR (SSRC * 2^64) XOR (i * 2^16)
+        var iv = [UInt8](repeating: 0, count: 16)
+        for i in 0..<14 { iv[i] = sessionSalt14[i] }
+        iv[4] ^= UInt8((ssrc >> 24) & 0xFF)
+        iv[5] ^= UInt8((ssrc >> 16) & 0xFF)
+        iv[6] ^= UInt8((ssrc >> 8) & 0xFF)
+        iv[7] ^= UInt8(ssrc & 0xFF)
+        for i in 0..<6 {
+            let shift = (5 - i) * 8
+            iv[8 + i] ^= UInt8((packetIndex48 >> shift) & 0xFF)
+        }
+        return iv
+    }
+
+    private static func parseRTPHeaderFields(_ rtp: Data) throws -> (headerLen: Int, seq: UInt16, ssrc: UInt32) {
+        guard rtp.count >= 12 else {
+            throw FFmpegError.invalidArguments("RTP packet must be at least 12 bytes")
+        }
+        let cc = Int(rtp[0] & 0x0F)
+        let hasExt = (rtp[0] & 0x10) != 0
+        var hdrLen = 12 + cc * 4
+        if hasExt {
+            guard rtp.count >= hdrLen + 4 else {
+                throw FFmpegError.invalidArguments("Truncated RTP header extension")
+            }
+            let extWords = (Int(rtp[hdrLen + 2]) << 8) | Int(rtp[hdrLen + 3])
+            hdrLen += 4 + extWords * 4
+        }
+        guard rtp.count >= hdrLen else {
+            throw FFmpegError.invalidArguments("Truncated RTP header")
+        }
+        let seq = (UInt16(rtp[2]) << 8) | UInt16(rtp[3])
+        let ssrc =
+            (UInt32(rtp[8]) << 24) | (UInt32(rtp[9]) << 16)
+            | (UInt32(rtp[10]) << 8) | UInt32(rtp[11])
+        return (hdrLen, seq, ssrc)
+    }
+
+    /// RFC 3711 SRTP protection with full master key + 14-byte master salt derivation and ROC.
+    public static func protectSRTP(
+        rtpPacket: Data,
+        masterKey: Data,
+        masterSalt: Data,
+        roc: UInt32 = 0
+    ) throws -> Data {
+        let (hdrLen, seq, ssrc) = try parseRTPHeaderFields(rtpPacket)
+        let index48 = (UInt64(roc) << 16) | UInt64(seq)
+        let keys = try deriveSRTPSessionKeys(masterKey: masterKey, masterSalt: masterSalt, packetIndex: index48)
+        let iv = makeSRTPIV(sessionSalt14: [UInt8](keys.sessionSalt), ssrc: ssrc, packetIndex48: index48)
+        let header = rtpPacket.prefix(hdrLen)
+        let payload = [UInt8](rtpPacket.dropFirst(hdrLen))
+        let encrypted = try applySRTPAESCM(payload: payload, sessionKey: keys.cipherKey, iv16: iv)
+
+        var out = Data(header)
+        out.append(encrypted)
+        var authInput = out
+        var rocBE = roc.bigEndian
+        withUnsafeBytes(of: &rocBE) { authInput.append(contentsOf: $0) }
+        let mac = HMAC<Insecure.SHA1>.authenticationCode(for: authInput, using: SymmetricKey(data: keys.authKey))
+        out.append(contentsOf: Array(mac).prefix(10))
+        return out
+    }
+
+    /// RFC 3711 SRTP unprotection with master key + 14-byte master salt derivation and ROC.
+    public static func unprotectSRTP(
+        srtpPacket: Data,
+        masterKey: Data,
+        masterSalt: Data,
+        roc: UInt32 = 0
+    ) throws -> Data {
+        guard srtpPacket.count >= 22 else {
+            throw FFmpegError.invalidArguments("SRTP packet too short")
+        }
+        let body = Data(srtpPacket.prefix(srtpPacket.count - 10))
+        let tag = srtpPacket.suffix(10)
+        let (hdrLen, seq, ssrc) = try parseRTPHeaderFields(body)
+        let index48 = (UInt64(roc) << 16) | UInt64(seq)
+        let keys = try deriveSRTPSessionKeys(masterKey: masterKey, masterSalt: masterSalt, packetIndex: index48)
+
+        var authInput = body
+        var rocBE = roc.bigEndian
+        withUnsafeBytes(of: &rocBE) { authInput.append(contentsOf: $0) }
+        let expected = Data(
+            Array(HMAC<Insecure.SHA1>.authenticationCode(for: authInput, using: SymmetricKey(data: keys.authKey)))
+                .prefix(10))
+        guard tag == expected else {
+            throw FFmpegError.invalidArguments("SRTP HMAC-SHA1-80 authentication failed")
+        }
+
+        let iv = makeSRTPIV(sessionSalt14: [UInt8](keys.sessionSalt), ssrc: ssrc, packetIndex48: index48)
+        let header = body.prefix(hdrLen)
+        let cipher = [UInt8](body.dropFirst(hdrLen))
+        let decrypted = try applySRTPAESCM(payload: cipher, sessionKey: keys.cipherKey, iv16: iv)
+        var out = Data(header)
+        out.append(decrypted)
+        return out
+    }
+
+    /// RFC 3711 SRTP protection using pre-derived session cipher key (16B) and auth key (zero salt, ROC=0).
     public static func protectSRTP(
         rtpPacket: Data,
         masterKey: Data,
         authKey: Data
     ) throws -> Data {
-        guard rtpPacket.count >= 12, masterKey.count == 16 else {
-            throw FFmpegError.invalidArguments("SRTP requires >=12-byte RTP packet and 16-byte key")
+        guard masterKey.count == 16 else {
+            throw FFmpegError.invalidArguments("SRTP requires 16-byte AES-128 key")
         }
-        let header = rtpPacket.prefix(12)
-        let payload = rtpPacket.dropFirst(12)
-        // Derive deterministic keystream blocks via SHA256(key || header || blockIdx) for CTR XOR
-        var encrypted = Data(capacity: payload.count)
-        let payloadBytes = [UInt8](payload)
-        var offset = 0
-        var counter: UInt32 = 0
-        while offset < payloadBytes.count {
-            var blockInput = Data(masterKey)
-            blockInput.append(header)
-            var ctrBE = counter.bigEndian
-            withUnsafeBytes(of: &ctrBE) { blockInput.append(contentsOf: $0) }
-            let ks = [UInt8](SHA256.hash(data: blockInput))
-            let chunkLen = min(ks.count, payloadBytes.count - offset)
-            for i in 0..<chunkLen {
-                encrypted.append(payloadBytes[offset + i] ^ ks[i])
-            }
-            offset += chunkLen
-            counter += 1
-        }
+        let (hdrLen, seq, ssrc) = try parseRTPHeaderFields(rtpPacket)
+        let iv = makeSRTPIV(sessionSalt14: [UInt8](repeating: 0, count: 14), ssrc: ssrc, packetIndex48: UInt64(seq))
+        let header = rtpPacket.prefix(hdrLen)
+        let payload = [UInt8](rtpPacket.dropFirst(hdrLen))
+        let encrypted = try applySRTPAESCM(payload: payload, sessionKey: masterKey, iv16: iv)
+
         var out = Data(header)
         out.append(encrypted)
-        let mac = HMAC<Insecure.SHA1>.authenticationCode(for: out, using: SymmetricKey(data: authKey))
+        var authInput = out
+        authInput.append(contentsOf: [0, 0, 0, 0])  // ROC = 0 per RFC 3711 §4.2
+        let mac = HMAC<Insecure.SHA1>.authenticationCode(for: authInput, using: SymmetricKey(data: authKey))
         out.append(contentsOf: Array(mac).prefix(10))  // 80-bit SRTP auth tag
         return out
     }
 
+    /// RFC 3711 SRTP unprotection using pre-derived session cipher key (16B) and auth key (zero salt, ROC=0).
     public static func unprotectSRTP(
         srtpPacket: Data,
         masterKey: Data,
@@ -148,32 +326,21 @@ public enum FFmpegProtocols {
         guard srtpPacket.count >= 22, masterKey.count == 16 else {
             throw FFmpegError.invalidArguments("SRTP packet too short")
         }
-        let body = srtpPacket.prefix(srtpPacket.count - 10)
+        let body = Data(srtpPacket.prefix(srtpPacket.count - 10))
         let tag = srtpPacket.suffix(10)
+        var authInput = body
+        authInput.append(contentsOf: [0, 0, 0, 0])  // ROC = 0 per RFC 3711 §4.2
         let expected = Data(
-            Array(HMAC<Insecure.SHA1>.authenticationCode(for: body, using: SymmetricKey(data: authKey)))
+            Array(HMAC<Insecure.SHA1>.authenticationCode(for: authInput, using: SymmetricKey(data: authKey)))
                 .prefix(10))
         guard tag == expected else {
             throw FFmpegError.invalidArguments("SRTP HMAC-SHA1-80 authentication failed")
         }
-        let header = body.prefix(12)
-        let cipher = [UInt8](body.dropFirst(12))
-        var decrypted = Data(capacity: cipher.count)
-        var offset = 0
-        var counter: UInt32 = 0
-        while offset < cipher.count {
-            var blockInput = Data(masterKey)
-            blockInput.append(header)
-            var ctrBE = counter.bigEndian
-            withUnsafeBytes(of: &ctrBE) { blockInput.append(contentsOf: $0) }
-            let ks = [UInt8](SHA256.hash(data: blockInput))
-            let chunkLen = min(ks.count, cipher.count - offset)
-            for i in 0..<chunkLen {
-                decrypted.append(cipher[offset + i] ^ ks[i])
-            }
-            offset += chunkLen
-            counter += 1
-        }
+        let (hdrLen, seq, ssrc) = try parseRTPHeaderFields(body)
+        let iv = makeSRTPIV(sessionSalt14: [UInt8](repeating: 0, count: 14), ssrc: ssrc, packetIndex48: UInt64(seq))
+        let header = body.prefix(hdrLen)
+        let cipher = [UInt8](body.dropFirst(hdrLen))
+        let decrypted = try applySRTPAESCM(payload: cipher, sessionKey: masterKey, iv16: iv)
         var out = Data(header)
         out.append(decrypted)
         return out

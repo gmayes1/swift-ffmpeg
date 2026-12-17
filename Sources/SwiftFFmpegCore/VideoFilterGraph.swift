@@ -110,9 +110,41 @@ public enum VideoFilter: Sendable {
     case normalize
     case grayworld
     case delogo(x: Int, y: Int, w: Int, h: Int)
-    case metadataPassthrough(name: String)
+    case lut3d(lut: V12Filters.CubeLUT3D)
+    case bbox(minVal: UInt8)
+    case entropy
+    case histogram(height: Int)
+    case palettegen
+    case paletteuse
     case format(RawPixelFormat)
     case fps(Double)
+    case colorhold(rgba: (UInt8, UInt8, UInt8, UInt8), similarity: Double, blend: Double)
+    case swaprect(w: Int, h: Int, x1: Int, y1: Int, x2: Int, y2: Int)
+    case super2xsai
+    case xbr(scale: Int)
+    case zoompan(zoomExpr: FilterExpr, xExpr: FilterExpr, yExpr: FilterExpr, outWidth: Int?, outHeight: Int?)
+    case trim(startSeconds: Double?, endSeconds: Double?)
+    case tile(cols: Int, rows: Int)
+    case tblend(mode: String)
+    case tmix(frames: Int)
+    case tmedian(radius: Int)
+    case tpad(startFrames: Int, stopFrames: Int)
+    case amplify(radius: Int, factor: Double, threshold: Double)
+    case atadenoise(size: Int, threshold: Double)
+    case deflicker(size: Int)
+    case deblock(blockSize: Int, alpha: Double, beta: Double)
+    case chromanr(threshold: Double, radius: Int)
+    case yaepblur(radius: Int, sigma: Double)
+    case waveform
+    case vectorscope
+    case perspective(
+        x0Expr: FilterExpr, y0Expr: FilterExpr,
+        x1Expr: FilterExpr, y1Expr: FilterExpr,
+        x2Expr: FilterExpr, y2Expr: FilterExpr,
+        x3Expr: FilterExpr, y3Expr: FilterExpr)
+    case v360(outputProj: String, yaw: Double, pitch: Double, roll: Double, fov: Double)
+    case reverse
+    case nullsink
 
     public static func parseChain(_ graph: String?) throws -> [VideoFilter] {
         guard let graph, !graph.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -698,12 +730,158 @@ public enum VideoFilter: Sendable {
                 let dh = max(1, Int(kv["h"] ?? "8") ?? 8)
                 result.append(.delogo(x: dx, y: dy, w: dw, h: dh))
 
-            case "selectivecolor", "bitplanenoise", "maskfun", "chromanr", "atadenoise",
-                "nlmeans", "smartblur", "yaepblur", "estdif", "w3fdif", "fieldorder",
-                "tinterlace", "setrange", "trim", "loop", "fifo", "settb",
-                "freezedetect", "blackframe", "idet", "lut3d", "dctdnoiz", "vaguedenoiser",
-                "sab", "amplify", "tmix", "tblend", "lagfun", "shuffleframes", "reverse":
-                result.append(.metadataPassthrough(name: name))
+            case "lut3d":
+                guard let path = kv["file"] ?? positional.first, !path.isEmpty else {
+                    throw FFmpegError.invalidArguments("lut3d requires file=<path.cube>")
+                }
+                let text = try String(contentsOfFile: path, encoding: .utf8)
+                let lut = try V12Filters.parseCubeLUT(text)
+                result.append(.lut3d(lut: lut))
+
+            case "bbox":
+                let minV = UInt8(max(0, min(255, Int(kv["min_val"] ?? positional.first ?? "16") ?? 16)))
+                result.append(.bbox(minVal: minV))
+
+            case "entropy":
+                result.append(.entropy)
+
+            case "histogram":
+                let h = max(16, min(1024, Int(kv["level_height"] ?? kv["h"] ?? "200") ?? 200))
+                result.append(.histogram(height: h))
+
+            case "palettegen":
+                result.append(.palettegen)
+
+            case "paletteuse":
+                result.append(.paletteuse)
+
+            case "colorhold":
+                let col = parseColorRGBA(kv["color"] ?? positional.first ?? "red")
+                let sim = Double(kv["similarity"] ?? "0.15") ?? 0.15
+                let blend = Double(kv["blend"] ?? "0.0") ?? 0.0
+                result.append(.colorhold(rgba: col, similarity: sim, blend: blend))
+
+            case "swaprect":
+                let sw = Int(kv["w"] ?? (positional.count > 0 ? positional[0] : "16")) ?? 16
+                let sh = Int(kv["h"] ?? (positional.count > 1 ? positional[1] : "16")) ?? 16
+                let x1 = Int(kv["x1"] ?? (positional.count > 2 ? positional[2] : "0")) ?? 0
+                let y1 = Int(kv["y1"] ?? (positional.count > 3 ? positional[3] : "0")) ?? 0
+                let x2 = Int(kv["x2"] ?? (positional.count > 4 ? positional[4] : "16")) ?? 16
+                let y2 = Int(kv["y2"] ?? (positional.count > 5 ? positional[5] : "0")) ?? 0
+                result.append(.swaprect(w: sw, h: sh, x1: x1, y1: y1, x2: x2, y2: y2))
+
+            case "super2xsai":
+                result.append(.super2xsai)
+
+            case "xbr":
+                let n = Int(kv["n"] ?? positional.first ?? "3") ?? 3
+                result.append(.xbr(scale: [2, 3, 4].contains(n) ? n : 3))
+
+            case "zoompan":
+                let zExpr = try FilterExpr.parse(kv["z"] ?? kv["zoom"] ?? "1.2")
+                let xExpr = try FilterExpr.parse(kv["x"] ?? "0")
+                let yExpr = try FilterExpr.parse(kv["y"] ?? "0")
+                var outW: Int?
+                var outH: Int?
+                if let sStr = kv["s"], let d = try? VideoDimensions(parsing: sStr) {
+                    outW = d.width
+                    outH = d.height
+                }
+                result.append(.zoompan(zoomExpr: zExpr, xExpr: xExpr, yExpr: yExpr, outWidth: outW, outHeight: outH))
+
+            case "trim":
+                let st = (kv["start"]).flatMap(Double.init)
+                let en = (kv["end"]).flatMap(Double.init)
+                result.append(.trim(startSeconds: st, endSeconds: en))
+
+            case "tile":
+                let layout = kv["layout"] ?? positional.first ?? "2x2"
+                let parts = layout.lowercased().split(separator: "x")
+                let cols = parts.count >= 1 ? max(1, Int(parts[0]) ?? 2) : 2
+                let rows = parts.count >= 2 ? max(1, Int(parts[1]) ?? 2) : 2
+                result.append(.tile(cols: cols, rows: rows))
+
+            case "tblend":
+                let mode = kv["all_mode"] ?? kv["c0_mode"] ?? positional.first ?? "average"
+                result.append(.tblend(mode: mode))
+
+            case "tmix":
+                let frames = max(2, min(16, Int(kv["frames"] ?? positional.first ?? "3") ?? 3))
+                result.append(.tmix(frames: frames))
+
+            case "tmedian":
+                let radius = max(1, min(8, Int(kv["radius"] ?? positional.first ?? "1") ?? 1))
+                result.append(.tmedian(radius: radius))
+
+            case "tpad":
+                let st = max(0, Int(kv["start"] ?? "0") ?? 0)
+                let sp = max(0, Int(kv["stop"] ?? "0") ?? 0)
+                result.append(.tpad(startFrames: st, stopFrames: sp))
+
+            case "amplify":
+                let radius = max(1, min(8, Int(kv["radius"] ?? "2") ?? 2))
+                let factor = max(0.0, Double(kv["factor"] ?? "2.0") ?? 2.0)
+                let threshold = max(0.0, Double(kv["threshold"] ?? "10.0") ?? 10.0)
+                result.append(.amplify(radius: radius, factor: factor, threshold: threshold))
+
+            case "atadenoise":
+                let size = max(3, min(15, Int(kv["s"] ?? kv["size"] ?? "5") ?? 5))
+                let thr = max(0.01, Double(kv["0a"] ?? kv["threshold"] ?? "0.08") ?? 0.08)
+                result.append(.atadenoise(size: size, threshold: thr))
+
+            case "deflicker":
+                let size = max(2, min(32, Int(kv["size"] ?? kv["s"] ?? positional.first ?? "5") ?? 5))
+                result.append(.deflicker(size: size))
+
+            case "deblock":
+                let bs = max(4, min(32, Int(kv["block"] ?? "8") ?? 8))
+                let alpha = max(0.01, min(1.0, Double(kv["alpha"] ?? "0.098") ?? 0.098))
+                let beta = max(0.01, min(1.0, Double(kv["beta"] ?? "0.05") ?? 0.05))
+                result.append(.deblock(blockSize: bs, alpha: alpha, beta: beta))
+
+            case "chromanr":
+                let thr = max(1.0, Double(kv["thres"] ?? kv["threshold"] ?? "30") ?? 30.0)
+                let rad = max(1, min(6, Int(kv["sizew"] ?? kv["radius"] ?? "2") ?? 2))
+                result.append(.chromanr(threshold: thr, radius: rad))
+
+            case "yaepblur":
+                let r = max(1, min(32, Int(kv["radius"] ?? kv["r"] ?? "3") ?? 3))
+                let sigma = max(1.0, Double(kv["sigma"] ?? kv["s"] ?? "128") ?? 128.0)
+                result.append(.yaepblur(radius: r, sigma: sigma))
+
+            case "waveform":
+                result.append(.waveform)
+
+            case "vectorscope":
+                result.append(.vectorscope)
+
+            case "perspective":
+                let x0 = try FilterExpr.parse(kv["x0"] ?? (positional.count > 0 ? positional[0] : "0"))
+                let y0 = try FilterExpr.parse(kv["y0"] ?? (positional.count > 1 ? positional[1] : "0"))
+                let x1 = try FilterExpr.parse(kv["x1"] ?? (positional.count > 2 ? positional[2] : "W"))
+                let y1 = try FilterExpr.parse(kv["y1"] ?? (positional.count > 3 ? positional[3] : "0"))
+                let x2 = try FilterExpr.parse(kv["x2"] ?? (positional.count > 4 ? positional[4] : "0"))
+                let y2 = try FilterExpr.parse(kv["y2"] ?? (positional.count > 5 ? positional[5] : "H"))
+                let x3 = try FilterExpr.parse(kv["x3"] ?? (positional.count > 6 ? positional[6] : "W"))
+                let y3 = try FilterExpr.parse(kv["y3"] ?? (positional.count > 7 ? positional[7] : "H"))
+                result.append(
+                    .perspective(
+                        x0Expr: x0, y0Expr: y0, x1Expr: x1, y1Expr: y1,
+                        x2Expr: x2, y2Expr: y2, x3Expr: x3, y3Expr: y3))
+
+            case "v360":
+                let outProj = kv["output"] ?? (positional.count > 1 ? positional[1] : "flat")
+                let yaw = Double(kv["yaw"] ?? "0") ?? 0
+                let pitch = Double(kv["pitch"] ?? "0") ?? 0
+                let roll = Double(kv["roll"] ?? "0") ?? 0
+                let fov = Double(kv["h_fov"] ?? kv["d_fov"] ?? kv["fov"] ?? "90") ?? 90
+                result.append(.v360(outputProj: outProj, yaw: yaw, pitch: pitch, roll: roll, fov: fov))
+
+            case "reverse":
+                result.append(.reverse)
+
+            case "nullsink":
+                result.append(.nullsink)
 
             default:
                 throw FFmpegError.unsupportedFilter(item)
@@ -716,6 +894,7 @@ public enum VideoFilter: Sendable {
 public struct VideoFilterProcessor: Sendable {
     public let filters: [VideoFilter]
     public let explicitOutputSize: VideoDimensions?
+    private let temporalState = V14CreatorFilters.TemporalStateBox()
 
     public init(filters: [VideoFilter], explicitOutputSize: VideoDimensions? = nil) {
         self.filters = filters
@@ -769,6 +948,32 @@ public struct VideoFilterProcessor: Sendable {
                 h = max(h, padH)
             case .transpose:
                 swap(&w, &h)
+            case .epx:
+                w *= 2
+                h *= 2
+            case .histogram(let histH):
+                w = 256
+                h = histH
+            case .palettegen:
+                w = 16
+                h = 16
+            case .super2xsai:
+                w *= 2
+                h *= 2
+            case .xbr(let s):
+                w *= s
+                h *= s
+            case .zoompan(_, _, _, let ow, let oh):
+                if let ow { w = ow }
+                if let oh { h = oh }
+            case .tile(let cols, let rows):
+                w *= cols
+                h *= rows
+            case .waveform:
+                h = 256
+            case .vectorscope:
+                w = 256
+                h = 256
             default:
                 break
             }
@@ -812,8 +1017,9 @@ public struct VideoFilterProcessor: Sendable {
         frameIndex: Int = 0
     ) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
         var current = input
-        for filter in filters {
-            current = applySingle(filter, to: current, timeSeconds: timeSeconds, frameIndex: frameIndex)
+        for (stageIndex, filter) in filters.enumerated() {
+            current = applySingle(
+                filter, to: current, timeSeconds: timeSeconds, frameIndex: frameIndex, stageIndex: stageIndex)
         }
 
         if let explicitOutputSize,
@@ -874,11 +1080,104 @@ public struct VideoFilterProcessor: Sendable {
             width: bgraBuffer.width, height: bgraBuffer.height)
         bgraBuffer.permuteChannels(to: (2, 1, 0, 3), destination: rgba)
 
-        if ["ppm", "pgm", "pam"].contains(formatExtension.lowercased()) {
-            return try NetpbmImage.encode(rgba: rgba, format: formatExtension.lowercased())
-        }
-
         let extLower = formatExtension.lowercased()
+        if ["ppm", "pgm", "pam"].contains(extLower) {
+            return try NetpbmImage.encode(rgba: rgba, format: extLower)
+        }
+        switch extLower {
+        case "qoi", "qoi_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return V08Formats.encodeQOI(
+                V08Formats.QOIImage(width: bgraBuffer.width, height: bgraBuffer.height, channels: 4, pixels: pixels))
+        case "tga", "targa":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return V08Formats.encodeTGA(width: bgraBuffer.width, height: bgraBuffer.height, rgba: pixels)
+        case "ff", "farbfeld":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            let rgba16 = pixels.map { UInt16($0) * 257 }
+            return V09Formats.encodeFarbfeld(
+                V09Formats.FarbfeldImage(width: bgraBuffer.width, height: bgraBuffer.height, rgba16: rgba16))
+        case "pbm", "pbm_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            let bits = (0..<(bgraBuffer.width * bgraBuffer.height)).map { i -> Bool in
+                let off = i * 4
+                let luma =
+                    0.299 * Double(pixels[off]) + 0.587 * Double(pixels[off + 1]) + 0.114 * Double(pixels[off + 2])
+                return luma < 128.0
+            }
+            return V09Formats.encodePBM(width: bgraBuffer.width, height: bgraBuffer.height, bits: bits)
+        case "pfm", "pfm_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            var rgbF = [Float]()
+            rgbF.reserveCapacity(bgraBuffer.width * bgraBuffer.height * 3)
+            for i in 0..<(bgraBuffer.width * bgraBuffer.height) {
+                rgbF.append(Float(pixels[i * 4 + 0]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 1]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 2]) / 255.0)
+            }
+            return V10Formats.encodePFM(
+                V10Formats.PFMImage(width: bgraBuffer.width, height: bgraBuffer.height, isColor: true, pixels: rgbF))
+        case "hdr", "hdr_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            var rgbF = [Float]()
+            rgbF.reserveCapacity(bgraBuffer.width * bgraBuffer.height * 3)
+            for i in 0..<(bgraBuffer.width * bgraBuffer.height) {
+                rgbF.append(Float(pixels[i * 4 + 0]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 1]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 2]) / 255.0)
+            }
+            return UniversalCodecs.encodeRadianceHDR(
+                width: bgraBuffer.width, height: bgraBuffer.height, rgbFloat: rgbF)
+        case "phm", "phm_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            var rgbF = [Float]()
+            rgbF.reserveCapacity(bgraBuffer.width * bgraBuffer.height * 3)
+            for i in 0..<(bgraBuffer.width * bgraBuffer.height) {
+                rgbF.append(Float(pixels[i * 4 + 0]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 1]) / 255.0)
+                rgbF.append(Float(pixels[i * 4 + 2]) / 255.0)
+            }
+            return UniversalCodecs.encodePHM(
+                width: bgraBuffer.width, height: bgraBuffer.height, rgbFloat: rgbF)
+        case "xbm", "xbm_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            let bits = (0..<(bgraBuffer.width * bgraBuffer.height)).map { i -> Bool in
+                let off = i * 4
+                let luma =
+                    0.299 * Double(pixels[off]) + 0.587 * Double(pixels[off + 1]) + 0.114 * Double(pixels[off + 2])
+                return luma < 128.0
+            }
+            return Data(
+                V12CodecsAndFormats.encodeXBM(width: bgraBuffer.width, height: bgraBuffer.height, bits: bits).utf8)
+        case "wbmp", "wbmp_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            let bits = (0..<(bgraBuffer.width * bgraBuffer.height)).map { i -> Bool in
+                let off = i * 4
+                let luma =
+                    0.299 * Double(pixels[off]) + 0.587 * Double(pixels[off + 1]) + 0.114 * Double(pixels[off + 2])
+                return luma >= 128.0
+            }
+            return V12CodecsAndFormats.encodeWBMP(width: bgraBuffer.width, height: bgraBuffer.height, bits: bits)
+        case "alias_pix", "pix":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            var rgb24 = [UInt8]()
+            rgb24.reserveCapacity(bgraBuffer.width * bgraBuffer.height * 3)
+            for i in 0..<(bgraBuffer.width * bgraBuffer.height) {
+                rgb24.append(pixels[i * 4 + 0])
+                rgb24.append(pixels[i * 4 + 1])
+                rgb24.append(pixels[i * 4 + 2])
+            }
+            return V12CodecsAndFormats.encodeAliasPIX(width: bgraBuffer.width, height: bgraBuffer.height, rgb24: rgb24)
+        case "sgi", "sgi_pipe", "rgb":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return ImageDecoders.encodeSGI(
+                width: bgraBuffer.width, height: bgraBuffer.height, rgba: pixels)
+        case "pcx", "pcx_pipe":
+            let pixels = Self.extractPackedRGBA(from: bgraBuffer)
+            return ImageDecoders.encodePCX(width: bgraBuffer.width, height: bgraBuffer.height, rgba: pixels)
+        default:
+            break
+        }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let cgImage: CGImage
         if extLower == "jpg" || extLower == "jpeg" || extLower == "bmp" {
@@ -938,7 +1237,8 @@ public struct VideoFilterProcessor: Sendable {
         _ filter: VideoFilter,
         to input: vImage.PixelBuffer<vImage.Interleaved8x4>,
         timeSeconds: Double,
-        frameIndex: Int
+        frameIndex: Int,
+        stageIndex: Int = 0
     ) -> vImage.PixelBuffer<vImage.Interleaved8x4> {
         let inW = input.width
         let inH = input.height
@@ -2515,9 +2815,150 @@ public struct VideoFilterProcessor: Sendable {
             }
             return dest
 
-        case .signalstats, .cropdetect, .blackdetect, .blurdetect, .copy, .setdar, .setsar,
-            .showinfo, .weave, .separatefields, .metadataPassthrough:
+        case .signalstats:
+            let rgba = Self.extractPackedRGBA(from: input)
+            var sumY = 0.0
+            var minY = 255
+            var maxY = 0
+            let pxCount = max(1, inW * inH)
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                let yVal = Int(
+                    (0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])).rounded())
+                sumY += Double(yVal)
+                if yVal < minY { minY = yVal }
+                if yVal > maxY { maxY = yVal }
+            }
+            DiagnosticContext.current.emit(
+                .info,
+                String(
+                    format: "[signalstats] n:%d YMIN:%d YMAX:%d YAVG:%.2f", frameIndex, minY, maxY,
+                    sumY / Double(pxCount)))
             return input
+
+        case .cropdetect:
+            let rgba = Self.extractPackedRGBA(from: input)
+            let bb = V13VideoFilters.computeBoundingBox(rgba: rgba, width: inW, height: inH, minVal: 24)
+            DiagnosticContext.current.emit(
+                .info, "[cropdetect] x1:\(bb.x) y1:\(bb.y) w:\(bb.w) h:\(bb.h) crop=\(bb.w):\(bb.h):\(bb.x):\(bb.y)")
+            return input
+
+        case .blackdetect(let thr):
+            let rgba = Self.extractPackedRGBA(from: input)
+            var dark = 0
+            let pxCount = max(1, inW * inH)
+            let cutoff = Int((thr * 255.0).rounded())
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                let yVal = Int(
+                    (0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])).rounded())
+                if yVal <= cutoff { dark += 1 }
+            }
+            if Double(dark) / Double(pxCount) >= 0.98 {
+                DiagnosticContext.current.emit(
+                    .info, String(format: "[blackdetect] black_frame n:%d pts_time:%.6f", frameIndex, timeSeconds))
+            }
+            return input
+
+        case .blurdetect:
+            let rgba = Self.extractPackedRGBA(from: input)
+            var edgeSum = 0.0
+            let pxCount = max(1, inW * inH)
+            for y in 0..<inH {
+                for x in 0..<(inW - 1) {
+                    let i0 = (y * inW + x) * 4
+                    let i1 = i0 + 4
+                    edgeSum += abs(Double(rgba[i1]) - Double(rgba[i0]))
+                }
+            }
+            DiagnosticContext.current.emit(
+                .info, String(format: "[blurdetect] n:%d sharpness:%.3f", frameIndex, edgeSum / Double(pxCount)))
+            return input
+
+        case .showinfo:
+            DiagnosticContext.current.emit(
+                .info,
+                String(format: "[showinfo] n:%d pts_time:%.6f s:%dx%d fmt:bgra", frameIndex, timeSeconds, inW, inH))
+            return input
+
+        case .copy, .setdar, .setsar, .weave, .separatefields:
+            return input
+
+        case .lut3d(let cube):
+            let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
+            input.withUnsafeVImageBuffer { srcBuf in
+                dest.withUnsafeVImageBuffer { dstBuf in
+                    guard let sBase = srcBuf.data, let dBase = dstBuf.data else { return }
+                    for y in 0..<inH {
+                        let sRow = sBase.advanced(by: y * srcBuf.rowBytes)
+                        let dRow = dBase.advanced(by: y * dstBuf.rowBytes)
+                        for x in 0..<inW {
+                            let off = x * 4
+                            let b = Float(sRow.load(fromByteOffset: off + 0, as: UInt8.self)) / 255.0
+                            let g = Float(sRow.load(fromByteOffset: off + 1, as: UInt8.self)) / 255.0
+                            let r = Float(sRow.load(fromByteOffset: off + 2, as: UInt8.self)) / 255.0
+                            let a = sRow.load(fromByteOffset: off + 3, as: UInt8.self)
+                            let (nr, ng, nb) = V12Filters.lookupCubeLUT(cube, r: r, g: g, b: b)
+                            dRow.storeBytes(
+                                of: UInt8(max(0, min(255, Int((nb * 255.0).rounded())))), toByteOffset: off + 0,
+                                as: UInt8.self)
+                            dRow.storeBytes(
+                                of: UInt8(max(0, min(255, Int((ng * 255.0).rounded())))), toByteOffset: off + 1,
+                                as: UInt8.self)
+                            dRow.storeBytes(
+                                of: UInt8(max(0, min(255, Int((nr * 255.0).rounded())))), toByteOffset: off + 2,
+                                as: UInt8.self)
+                            dRow.storeBytes(of: a, toByteOffset: off + 3, as: UInt8.self)
+                        }
+                    }
+                }
+            }
+            return dest
+
+        case .bbox(let minVal):
+            let rgba = Self.extractPackedRGBA(from: input)
+            let bb = V13VideoFilters.computeBoundingBox(rgba: rgba, width: inW, height: inH, minVal: minVal)
+            DiagnosticContext.current.emit(
+                .info, "[bbox] n:\(frameIndex) x:\(bb.x) y:\(bb.y) w:\(bb.w) h:\(bb.h)")
+            return input
+
+        case .entropy:
+            let rgba = Self.extractPackedRGBA(from: input)
+            var luma = [UInt8](repeating: 0, count: inW * inH)
+            for i in 0..<(inW * inH) {
+                let off = i * 4
+                luma[i] = UInt8(
+                    max(
+                        0,
+                        min(
+                            255,
+                            Int(
+                                (0.299 * Double(rgba[off]) + 0.587 * Double(rgba[off + 1]) + 0.114
+                                    * Double(rgba[off + 2])).rounded()))))
+            }
+            let h = V13VideoFilters.computeShannonEntropy(luma)
+            DiagnosticContext.current.emit(.info, String(format: "[entropy] n:%d entropy:%.6f", frameIndex, h))
+            return input
+
+        case .histogram(let histH):
+            let rgba = Self.extractPackedRGBA(from: input)
+            let histRGBA = V13VideoFilters.renderHistogramRGBA(sourceRGBA: rgba, height: histH)
+            return Self.makeBGRAFromPackedRGBA(histRGBA, width: 256, height: histH)
+
+        case .palettegen:
+            let palette = V13VideoFilters.generatePalette256()
+            var rgba = [UInt8](repeating: 255, count: 16 * 16 * 4)
+            for idx in 0..<min(256, palette.count) {
+                rgba[idx * 4 + 0] = palette[idx].0
+                rgba[idx * 4 + 1] = palette[idx].1
+                rgba[idx * 4 + 2] = palette[idx].2
+                rgba[idx * 4 + 3] = 255
+            }
+            return Self.makeBGRAFromPackedRGBA(rgba, width: 16, height: 16)
+
+        case .paletteuse:
+            let rgba = Self.extractPackedRGBA(from: input)
+            let palette = V13VideoFilters.generatePalette256()
+            let mapped = V13VideoFilters.applyPalette(rgba: rgba, palette: palette)
+            return Self.makeBGRAFromPackedRGBA(mapped, width: inW, height: inH)
 
         case .premultiply:
             let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: inW, height: inH)
@@ -2938,6 +3379,92 @@ public struct VideoFilterProcessor: Sendable {
                 }
             }
             return dest
+
+        case .colorhold(let rgba, let similarity, let blend):
+            return V14CreatorFilters.applyColorHold(input, colorRGBA: rgba, similarity: similarity, blend: blend)
+
+        case .swaprect(let sw, let sh, let x1, let y1, let x2, let y2):
+            return V14CreatorFilters.applySwapRect(input, rectW: sw, rectH: sh, x1: x1, y1: y1, x2: x2, y2: y2)
+
+        case .super2xsai:
+            return V14CreatorFilters.applySuper2xSaI(input)
+
+        case .xbr(let s):
+            return V14CreatorFilters.applyXBR(input, scale: s)
+
+        case .zoompan(let zExpr, let xExpr, let yExpr, let ow, let oh):
+            let ctx = FilterExpr.Context.videoFilter(
+                inWidth: inW, inHeight: inH, timeSeconds: timeSeconds, frameIndex: frameIndex)
+            let z = max(1.0, zExpr.evaluate(in: ctx))
+            let px = xExpr.evaluate(in: ctx)
+            let py = yExpr.evaluate(in: ctx)
+            return V14CreatorFilters.applyZoomPan(
+                input, zoom: z, panX: px, panY: py, outWidth: ow ?? inW, outHeight: oh ?? inH)
+
+        case .trim, .tpad, .reverse, .nullsink:
+            return input
+
+        case .tile(let cols, let rows):
+            return V14CreatorFilters.applyTile(
+                input, cols: cols, rows: rows, stageIndex: stageIndex, state: temporalState)
+
+        case .tblend(let mode):
+            return V14CreatorFilters.applyTBlend(
+                input, mode: mode, stageIndex: stageIndex, state: temporalState)
+
+        case .tmix(let frames):
+            return V14CreatorFilters.applyTMix(
+                input, frames: frames, stageIndex: stageIndex, state: temporalState)
+
+        case .tmedian(let radius):
+            return V14CreatorFilters.applyTMedian(
+                input, radius: radius, stageIndex: stageIndex, state: temporalState)
+
+        case .amplify(let radius, let factor, let threshold):
+            return V14CreatorFilters.applyAmplify(
+                input, radius: radius, factor: factor, threshold: threshold,
+                stageIndex: stageIndex, state: temporalState)
+
+        case .atadenoise(let size, let threshold):
+            return V14CreatorFilters.applyATADenoise(
+                input, size: size, threshold: threshold, stageIndex: stageIndex, state: temporalState)
+
+        case .deflicker(let size):
+            return V14CreatorFilters.applyDeflicker(
+                input, size: size, stageIndex: stageIndex, state: temporalState)
+
+        case .deblock(let bs, let alpha, let beta):
+            return V14CreatorFilters.applyDeblock(input, blockSize: bs, alpha: alpha, beta: beta)
+
+        case .chromanr(let thr, let rad):
+            return V14CreatorFilters.applyChromaNR(input, threshold: thr, radius: rad)
+
+        case .yaepblur(let rad, let sig):
+            return V14CreatorFilters.applyYAEPBlur(input, radius: rad, sigma: sig)
+
+        case .waveform:
+            return V14CreatorFilters.applyWaveformMonitor(input)
+
+        case .vectorscope:
+            return V14CreatorFilters.applyVectorscope(input)
+
+        case .perspective(let x0E, let y0E, let x1E, let y1E, let x2E, let y2E, let x3E, let y3E):
+            let ctx = FilterExpr.Context(variables: [
+                "W": Double(inW - 1), "H": Double(inH - 1),
+                "w": Double(inW - 1), "h": Double(inH - 1),
+                "in_w": Double(inW - 1), "in_h": Double(inH - 1),
+            ])
+            return V14CreatorFilters.applyPerspective(
+                input,
+                x0: x0E.evaluate(in: ctx), y0: y0E.evaluate(in: ctx),
+                x1: x1E.evaluate(in: ctx), y1: y1E.evaluate(in: ctx),
+                x2: x2E.evaluate(in: ctx), y2: y2E.evaluate(in: ctx),
+                x3: x3E.evaluate(in: ctx), y3: y3E.evaluate(in: ctx)
+            )
+
+        case .v360(let outProj, let yaw, let pitch, let roll, let fov):
+            return V14CreatorFilters.applyV360(
+                input, outputProj: outProj, yawDeg: yaw, pitchDeg: pitch, rollDeg: roll, fovDeg: fov)
         }
     }
 
@@ -3163,6 +3690,49 @@ public struct VideoFilterProcessor: Sendable {
                     &postBias,
                     vImage_Flags(kvImageNoFlags)
                 )
+            }
+        }
+        return dest
+    }
+
+    public static func extractPackedRGBA(from input: vImage.PixelBuffer<vImage.Interleaved8x4>) -> [UInt8] {
+        let w = input.width
+        let h = input.height
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        input.withUnsafeVImageBuffer { buf in
+            guard let base = buf.data else { return }
+            for y in 0..<h {
+                let row = base.advanced(by: y * buf.rowBytes)
+                for x in 0..<w {
+                    let s = x * 4
+                    let d = (y * w + x) * 4
+                    rgba[d + 0] = row.load(fromByteOffset: s + 2, as: UInt8.self)
+                    rgba[d + 1] = row.load(fromByteOffset: s + 1, as: UInt8.self)
+                    rgba[d + 2] = row.load(fromByteOffset: s + 0, as: UInt8.self)
+                    rgba[d + 3] = row.load(fromByteOffset: s + 3, as: UInt8.self)
+                }
+            }
+        }
+        return rgba
+    }
+
+    public static func makeBGRAFromPackedRGBA(_ rgba: [UInt8], width: Int, height: Int)
+        -> vImage.PixelBuffer<vImage.Interleaved8x4>
+    {
+        let dest = vImage.PixelBuffer<vImage.Interleaved8x4>(width: width, height: height)
+        dest.withUnsafeVImageBuffer { buf in
+            guard let base = buf.data else { return }
+            for y in 0..<height {
+                let row = base.advanced(by: y * buf.rowBytes)
+                for x in 0..<width {
+                    let s = (y * width + x) * 4
+                    let d = x * 4
+                    guard s + 3 < rgba.count else { break }
+                    row.storeBytes(of: rgba[s + 2], toByteOffset: d + 0, as: UInt8.self)
+                    row.storeBytes(of: rgba[s + 1], toByteOffset: d + 1, as: UInt8.self)
+                    row.storeBytes(of: rgba[s + 0], toByteOffset: d + 2, as: UInt8.self)
+                    row.storeBytes(of: rgba[s + 3], toByteOffset: d + 3, as: UInt8.self)
+                }
             }
         }
         return dest

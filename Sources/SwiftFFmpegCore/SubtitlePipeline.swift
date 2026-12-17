@@ -19,8 +19,25 @@ public enum SubtitleDocument {
         let content = try String(contentsOf: url, encoding: .utf8)
         let ext = url.pathExtension.lowercased()
         switch ext {
-        case "vtt": return parseSRTOrVTT(content)
+        case "vtt", "webvtt": return parseSRTOrVTT(content)
         case "ass", "ssa": return parseASS(content)
+        case "lrc":
+            let lines = AdditionalFormats.parseLRC(content)
+            return lines.enumerated().map { idx, line in
+                let end = idx + 1 < lines.count ? lines[idx + 1].timestampSeconds : (line.timestampSeconds + 3.0)
+                return SubtitleCue(startSeconds: line.timestampSeconds, endSeconds: end, text: line.text)
+            }
+        case "microdvd", "sub":
+            return V09Formats.parseMicroDVD(content).map { cue in
+                SubtitleCue(
+                    startSeconds: Double(cue.startFrame) / 25.0,
+                    endSeconds: Double(cue.endFrame) / 25.0,
+                    text: cue.text.replacingOccurrences(of: "|", with: "\n"))
+            }
+        case "mpl2":
+            return UniversalContainersAndSubtitles.parseMPL2(content).map { cue in
+                SubtitleCue(startSeconds: cue.startSec, endSeconds: cue.endSec, text: cue.text)
+            }
         default: return parseSRTOrVTT(content)
         }
     }
@@ -57,6 +74,26 @@ public enum SubtitleDocument {
                 out.append("Dialogue: 0,\(s),\(e),Default,,0,0,0,,\(text)")
             }
             return out.joined(separator: "\n") + "\n"
+
+        case "lrc":
+            let lines = cues.map { AdditionalFormats.LRCLine(timestampSeconds: $0.startSeconds, text: $0.text) }
+            return AdditionalFormats.serializeLRC(lines)
+
+        case "ttml":
+            return V08Formats.serializeTTML(cues: cues.map { ($0.startSeconds, $0.endSeconds, $0.text) })
+
+        case "sbv":
+            return V10Formats.serializeSBV(
+                cues.map { V10Formats.SBVCue(startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, text: $0.text) })
+
+        case "microdvd", "sub":
+            let md = cues.map {
+                V09Formats.MicroDVDCue(
+                    startFrame: Int(($0.startSeconds * 25.0).rounded()),
+                    endFrame: Int(($0.endSeconds * 25.0).rounded()),
+                    text: $0.text.replacingOccurrences(of: "\n", with: "|"))
+            }
+            return V09Formats.serializeMicroDVD(md)
 
         default:  // srt
             var out: [String] = []
@@ -140,7 +177,9 @@ public enum SubtitleDocument {
 }
 
 public enum SubtitlePipeline {
-    public static let subtitleExtensions: Set<String> = ["srt", "vtt", "webvtt", "ass", "ssa"]
+    public static let subtitleExtensions: Set<String> = [
+        "srt", "vtt", "webvtt", "ass", "ssa", "lrc", "ttml", "sbv", "microdvd", "mpl2",
+    ]
 
     public static func run(job: TranscodeJob) async throws {
         let inURL = URL(filePath: job.inputPath)

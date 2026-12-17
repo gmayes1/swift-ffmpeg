@@ -11,17 +11,20 @@ public enum LavfiSourceKind: Sendable {
     case color(
         rgba: (UInt8, UInt8, UInt8, UInt8), dimensions: VideoDimensions, fps: Double, duration: Double)
     case pattern(name: String, dimensions: VideoDimensions, fps: Double, duration: Double)
+    case coreimagesrc(filterName: String, dimensions: VideoDimensions, fps: Double, duration: Double)
     case sine(frequency: Double, sampleRate: Int, channels: Int, duration: Double)
     case anullsrc(sampleRate: Int, channels: Int, duration: Double)
     case anoisesrc(amplitude: Float, sampleRate: Int, channels: Int, duration: Double)
     case aevalsrc(expr: FilterExpr, sampleRate: Int, channels: Int, duration: Double)
     case sinc(sampleRate: Int, channels: Int, duration: Double)
     case hilbert(sampleRate: Int, channels: Int, duration: Double)
+    case afdelaysrc(delaySamples: Double, taps: Int, sampleRate: Int, channels: Int, duration: Double)
+    case afirsrc(cutoffNorm: Double, taps: Int, sampleRate: Int, channels: Int, duration: Double)
 
     public var isVideo: Bool {
         switch self {
-        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern: true
-        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert: false
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern, .coreimagesrc: true
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc: false
         }
     }
 
@@ -30,7 +33,9 @@ public enum LavfiSourceKind: Sendable {
         let params = FilterGraphTokenizer.parseKeyValues(argsString)
 
         let defaultDims = try VideoDimensions(width: 320, height: 240)
-        let isAudioSource = ["sine", "anullsrc", "anoisesrc", "aevalsrc", "sinc", "hilbert"].contains(name)
+        let isAudioSource = [
+            "sine", "anullsrc", "anoisesrc", "aevalsrc", "sinc", "hilbert", "afdelaysrc", "afirsrc",
+        ].contains(name)
         let dims =
             if !isAudioSource, let sizeStr = params["size"] ?? params["s"] {
                 try VideoDimensions(parsing: sizeStr)
@@ -71,6 +76,9 @@ public enum LavfiSourceKind: Sendable {
             "pal75bars", "pal100bars", "smptehdbars", "zoneplate", "sierpinski", "yuvtestsrc",
             "cellauto", "nullsrc", "perlin", "mptestsrc", "colorspectrum":
             return .pattern(name: name, dimensions: dims, fps: fps, duration: duration)
+        case "coreimagesrc":
+            let ciName = params["filter"] ?? "CICheckerboardGenerator"
+            return .coreimagesrc(filterName: ciName, dimensions: dims, fps: fps, duration: duration)
         case "aevalsrc":
             let exprRaw = params["exprs"] ?? (argsString.contains("=") ? "sin(2*pi*440*t)" : argsString)
             let expr = try FilterExpr.parse(exprRaw.isEmpty ? "sin(2*pi*440*t)" : exprRaw)
@@ -83,6 +91,16 @@ public enum LavfiSourceKind: Sendable {
         case "hilbert":
             let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
             return .hilbert(sampleRate: sr, channels: 1, duration: duration)
+        case "afdelaysrc":
+            let d = (params["delay"] ?? params["d"]).flatMap(Double.init) ?? 0.5
+            let taps = (params["taps"] ?? params["t"]).flatMap(Int.init) ?? 33
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            return .afdelaysrc(delaySamples: d, taps: max(1, taps), sampleRate: sr, channels: 1, duration: duration)
+        case "afirsrc":
+            let fc = (params["cutoff"] ?? params["f"]).flatMap(Double.init) ?? 0.25
+            let taps = (params["taps"] ?? params["t"]).flatMap(Int.init) ?? 65
+            let sr = (params["sample_rate"] ?? params["r"]).flatMap(Int.init) ?? 44_100
+            return .afirsrc(cutoffNorm: fc, taps: max(3, taps), sampleRate: sr, channels: 1, duration: duration)
         default:
             throw FFmpegError.unsupportedFilter("lavfi source '\(name)'")
         }
@@ -260,6 +278,11 @@ public enum LavfiGenerator {
                 }
             }
 
+        case .coreimagesrc(let filterName, let dims, _, _):
+            let bgra = V13VideoFilters.renderCoreImageSource(
+                name: filterName, width: dims.width, height: dims.height)
+            buffer = VideoFilterProcessor.extractPackedRGBA(from: bgra)
+
         case .pattern(let name, let dims, _, _):
             let w = dims.width
             let h = dims.height
@@ -365,7 +388,7 @@ public enum LavfiGenerator {
                 }
             }
 
-        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert:
+        case .sine, .anullsrc, .anoisesrc, .aevalsrc, .sinc, .hilbert, .afdelaysrc, .afirsrc:
             break
         }
     }
@@ -440,7 +463,15 @@ public enum LavfiGenerator {
             }
             return out
 
-        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern:
+        case .afdelaysrc(let d, let taps, _, let channels, _):
+            return V14CreatorFilters.generateAFDelaySamples(
+                delaySamples: d, taps: taps, frameCount: frameCount, channels: channels)
+
+        case .afirsrc(let fc, let taps, _, let channels, _):
+            return V14CreatorFilters.generateAFIRSrcSamples(
+                cutoffNorm: fc, taps: taps, frameCount: frameCount, channels: channels)
+
+        case .testsrc, .testsrc2, .smptebars, .rgbtestsrc, .color, .pattern, .coreimagesrc:
             return []
         }
     }

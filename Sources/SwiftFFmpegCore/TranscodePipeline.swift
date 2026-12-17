@@ -26,7 +26,10 @@ public enum TranscodePipeline {
             for dir in tempDirs { try? FileManager.default.removeItem(at: dir) }
         }
 
-        public static func prepare(inputs: [InputSpec]) async throws -> NormalizedJobScope {
+        public static func prepare(
+            inputs: [InputSpec],
+            stageTTAAsWAV: Bool = true
+        ) async throws -> NormalizedJobScope {
             var normalized: [InputSpec] = []
             var tempDirs: [URL] = []
             var spooled: [PipeInputSpooler.SpooledFile] = []
@@ -36,6 +39,11 @@ public enum TranscodePipeline {
                     var input = rawInput
                     if let fmt = input.format {
                         input.format = Capabilities.normalizeFormatAlias(fmt)
+                    }
+
+                    if let resolved = try await ProtocolIO.resolveInput(input.path) {
+                        if let dir = resolved.tempDir { tempDirs.append(dir) }
+                        input.path = resolved.path
                     }
 
                     if (input.path == "-" || input.path == "pipe:0") && input.format != "rawvideo" {
@@ -68,6 +76,79 @@ public enum TranscodePipeline {
                         }
                         input.path = stagedMOV
                         input.format = nil
+                    } else if (effFmt == "y4m" || effFmt == "yuv4mpegpipe") && input.format != "rawvideo"
+                        && input.format != "lavfi"
+                    {
+                        let rawY4M = try Data(contentsOf: URL(filePath: input.path))
+                        let (hdr, frames) = try AdditionalFormats.parseY4M(rawY4M)
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-y4m-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let rawPath = dir.appending(component: "frames.yuv")
+                        var joined = Data(capacity: frames.reduce(0) { $0 + $1.count })
+                        for f in frames { joined.append(f) }
+                        try joined.write(to: rawPath)
+                        input.path = rawPath.path(percentEncoded: false)
+                        input.format = "rawvideo"
+                        input.dimensions = try VideoDimensions(width: hdr.width, height: hdr.height)
+                        input.pixelFormat = hdr.colorspace == "mono" ? .gray : .yuv420p
+                        input.frameRate = Double(hdr.fpsNum) / Double(max(1, hdr.fpsDen))
+                    } else if stageTTAAsWAV && effFmt == "tta" && input.format != "rawvideo"
+                        && input.format != "lavfi"
+                    {
+                        let ttaData = try Data(contentsOf: URL(filePath: input.path))
+                        let decoded = try TTACodec.decode(ttaData)
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-tta-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let wavURL = dir.appending(component: "normalized.wav")
+                        try decoded.toWAVData().write(to: wavURL)
+                        input.path = wavURL.path(percentEncoded: false)
+                        input.format = nil
+                    } else if stageTTAAsWAV && (effFmt == "wv" || effFmt == "wavpack")
+                        && input.format != "rawvideo" && input.format != "lavfi"
+                    {
+                        let wvData = try Data(contentsOf: URL(filePath: input.path))
+                        let decoded = try WavPackCodec.decode(wvData)
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-wv-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let wavURL = dir.appending(component: "normalized.wav")
+                        try decoded.toWAVData().write(to: wavURL)
+                        input.path = wavURL.path(percentEncoded: false)
+                        input.format = nil
+                    } else if effFmt == "avi" && input.format != "rawvideo" && input.format != "lavfi",
+                        let aviInfo = try? AVIContainer.parse(url: URL(filePath: input.path)),
+                        aviInfo.videoFourCC.uppercased() == "HFYU"
+                    {
+                        let aviData = try Data(contentsOf: URL(filePath: input.path))
+                        let decoded = try HuffYUVCodec.decodeAVI(aviData)
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-hfyu-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let rawPath = dir.appending(component: "frames.bgra")
+                        var joined = Data()
+                        for frameBGRA in decoded.framesBGRA {
+                            joined.append(contentsOf: frameBGRA)
+                        }
+                        try joined.write(to: rawPath)
+                        input.path = rawPath.path(percentEncoded: false)
+                        input.format = "rawvideo"
+                        input.dimensions = try VideoDimensions(width: decoded.width, height: decoded.height)
+                        input.pixelFormat = .bgra
+                        input.frameRate = decoded.fps
                     }
 
                     normalized.append(input)
@@ -91,6 +172,81 @@ public enum TranscodePipeline {
             var copy = spec
             if let f = copy.format { copy.format = Capabilities.normalizeFormatAlias(f) }
             return copy
+        }
+
+        // 0a. Virtual output protocols (tee:, md5:, sha256:, fd:, file://)
+        if ProtocolIO.isInterceptedOutputProtocol(job.outputPath) {
+            if job.outputPath.hasPrefix("file://") {
+                var unwrapped = job
+                unwrapped.outputPath = RemuxPipeline.makeAssetURL(from: job.outputPath).path(percentEncoded: false)
+                try await run(job: unwrapped)
+                return
+            }
+            let tempDir = FileManager.default.temporaryDirectory
+                .appending(component: "swift-ffmpeg-proto-out-" + UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            var fallbackExt = "bin"
+            if let fmt = job.outputFormat {
+                fallbackExt = fmt
+            } else if job.outputPath.hasPrefix("tee:"),
+                let firstTarget = job.outputPath.dropFirst(4).split(separator: "|").first
+            {
+                let e = URL(filePath: String(firstTarget)).pathExtension
+                if !e.isEmpty { fallbackExt = e }
+            } else if job.outputPath.hasPrefix("ftp://") || job.outputPath.hasPrefix("icecast://") {
+                let noQuery = job.outputPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+                let e = URL(filePath: noQuery).pathExtension
+                if !e.isEmpty { fallbackExt = e }
+            }
+            let stagedURL = tempDir.appending(component: "staged.\(fallbackExt)")
+            var stagedJob = job
+            stagedJob.outputPath = stagedURL.path(percentEncoded: false)
+            stagedJob.overwriteExisting = true
+            try await run(job: stagedJob)
+            let bytes = try Data(contentsOf: stagedURL)
+            try await ProtocolIO.dispatchOutputBytes(bytes, to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        // 0b. Concat script demuxer (-f concat)
+        if job.inputFormat == "concat" && job.inputs.count == 1 {
+            let scriptText = try String(contentsOfFile: job.inputPath, encoding: .utf8)
+            let entries = AdditionalFormats.parseConcatScript(scriptText)
+            guard !entries.isEmpty else {
+                throw FFmpegError.invalidArguments("Empty concat script '\(job.inputPath)'")
+            }
+            let baseDir = URL(filePath: job.inputPath).deletingLastPathComponent()
+            let resolvedInputs = entries.map { entry -> InputSpec in
+                let p =
+                    entry.path.hasPrefix("/")
+                    ? entry.path : baseDir.appending(component: entry.path).path(percentEncoded: false)
+                var spec = InputSpec(path: p)
+                spec.durationSeconds = entry.duration
+                return spec
+            }
+            if resolvedInputs.count == 1 {
+                var singleJob = job
+                singleJob.inputs = resolvedInputs
+                try await run(job: singleJob)
+            } else {
+                var fcJob = job
+                fcJob.inputs = resolvedInputs
+                let hasAudioOnly = AudioSampleFormat(ffmpegFormat: job.outputFormat ?? "") != nil
+                let n = resolvedInputs.count
+                if hasAudioOnly {
+                    let pads = (0..<n).map { "[\($0):a]" }.joined()
+                    fcJob.filterComplex = "\(pads)concat=n=\(n):v=0:a=1[aout]"
+                    fcJob.maps = ["[aout]"]
+                } else {
+                    let pads = (0..<n).map { "[\($0):v]" }.joined()
+                    fcJob.filterComplex = "\(pads)concat=n=\(n):v=1:a=0[vout]"
+                    fcJob.maps = ["[vout]"]
+                }
+                try await FilterComplexPipeline.run(job: fcJob)
+            }
+            return
         }
 
         // 0. Complex multi-input filtergraph (-filter_complex)
@@ -243,6 +399,12 @@ public enum TranscodePipeline {
             return
         }
 
+        // 3b. Pure-Swift HuffYUV lossless AVI muxer
+        if job.videoCodec?.lowercased() == "huffyuv" {
+            try await runHuffYUVMuxer(job: job)
+            return
+        }
+
         // 4. Target container staging when outputting .mkv / .webm / .ts / .m2ts / .m3u8 / .hls / .ogg / .opus / .avi / .flv
         if ["mkv", "webm", "ts", "m2ts", "m3u8", "hls", "ogg", "opus", "avi", "flv"].contains(outExt) {
             try await runStagedCustomContainer(job: job, outExt: outExt)
@@ -259,13 +421,103 @@ public enum TranscodePipeline {
             return
         }
 
+        // 5b. Digest / Metadata / YUV4MPEG2 utility muxers (md5, hash, crc, framecrc, ffmetadata, yuv4mpegpipe)
+        if ["md5", "hash", "crc", "framecrc"].contains(outExt) {
+            try await runDigestFormatMuxer(job: job, format: outExt)
+            return
+        }
+        if outExt == "ffmetadata" {
+            try await runFFMetadataExport(job: job)
+            return
+        }
+        if outExt == "yuv4mpegpipe" || outExt == "y4m" {
+            try await runY4MMuxer(job: job)
+            return
+        }
+        if outExt == "flac" {
+            try await runFLACMuxer(job: job)
+            return
+        }
+        if outExt == "tta" || job.audioCodec?.lowercased() == "tta" {
+            try await runTTAMuxer(job: job)
+            return
+        }
+        if outExt == "wv" || outExt == "wavpack" || job.audioCodec?.lowercased() == "wavpack" {
+            try await runWavPackMuxer(job: job)
+            return
+        }
+
         // 6. Normalize inputs (pipe:0 spooling & MKV/TS -> temp MOV demux) once upfront
-        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        let isRawPCMOutput = AudioSampleFormat(ffmpegFormat: outExt) != nil
+        let scope = try await NormalizedJobScope.prepare(
+            inputs: job.inputs,
+            stageTTAAsWAV: !isRawPCMOutput && outExt != "wav"
+        )
         defer { scope.cleanup() }
         job.inputs = scope.inputs
 
+        // Direct bit-exact .tta -> .wav fast path when no filtering/resampling/trimming is requested
+        let isSingleTTAInput =
+            job.inputs.count == 1
+            && (job.inputFormat == "tta" || URL(filePath: job.inputPath).pathExtension.lowercased() == "tta")
+        if outExt == "wav",
+            isSingleTTAInput,
+            job.audioFilterGraph == nil,
+            job.sampleRate == nil,
+            job.channels == nil,
+            job.startTimeSeconds == nil,
+            job.durationSeconds == nil,
+            job.toTimeSeconds == nil,
+            job.maxAudioFrames == nil
+        {
+            let ttaData = try Data(contentsOf: URL(filePath: job.inputPath))
+            let decoded = try TTACodec.decode(ttaData)
+            try await writeDataStaged(decoded.toWAVData(), to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        // If .tta -> .wav needed filtering/resampling/trimming, stage as lossless WAV and recurse into pipeline
+        if outExt == "wav", isSingleTTAInput {
+            let wavScope = try await NormalizedJobScope.prepare(inputs: job.inputs, stageTTAAsWAV: true)
+            defer { wavScope.cleanup() }
+            var stagedJob = job
+            stagedJob.inputs = wavScope.inputs
+            try await run(job: stagedJob)
+            return
+        }
+
+        // Direct bit-exact .wv -> .wav fast path when no filtering/resampling/trimming is requested
+        let isSingleWVInput =
+            job.inputs.count == 1
+            && (job.inputFormat == "wv" || job.inputFormat == "wavpack"
+                || URL(filePath: job.inputPath).pathExtension.lowercased() == "wv")
+        if outExt == "wav",
+            isSingleWVInput,
+            job.audioFilterGraph == nil,
+            job.sampleRate == nil,
+            job.channels == nil,
+            job.startTimeSeconds == nil,
+            job.durationSeconds == nil,
+            job.toTimeSeconds == nil,
+            job.maxAudioFrames == nil
+        {
+            let wvData = try Data(contentsOf: URL(filePath: job.inputPath))
+            let decoded = try WavPackCodec.decode(wvData)
+            try await writeDataStaged(decoded.toWAVData(), to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        if outExt == "wav", isSingleWVInput {
+            let wavScope = try await NormalizedJobScope.prepare(inputs: job.inputs, stageTTAAsWAV: true)
+            defer { wavScope.cleanup() }
+            var stagedJob = job
+            stagedJob.inputs = wavScope.inputs
+            try await run(job: stagedJob)
+            return
+        }
+
         // 7. Raw PCM audio output (s16le, f32le, etc.)
-        if AudioSampleFormat(ffmpegFormat: outExt) != nil {
+        if isRawPCMOutput {
             try await AudioPipeline.decodeToRawPCM(job: job)
             return
         }
@@ -283,21 +535,27 @@ public enum TranscodePipeline {
             return
         }
 
-        // 10. Container -> Rawvideo
+        // 10. Rawvideo -> Rawvideo / Image / Container (also covers demuxed .y4m)
+        if job.inputFormat == "rawvideo" {
+            if outExt == "rawvideo" {
+                try RawPixelPipeline.runRawVideo(job: job)
+            } else if ImageFormatPipeline.imageExtensions.contains(outExt) {
+                try await exportRawVideoToImage(job: job, formatExtension: outExt)
+            } else {
+                try await encodeRawVideoToContainer(job: job)
+            }
+            return
+        }
+
+        // 11. Container -> Rawvideo
         if outExt == "rawvideo" {
             try await decodeContainerToRawVideo(job: job)
             return
         }
 
-        // 11. Container -> Image(s) or Animated GIF
+        // 12. Container -> Image(s) or Animated GIF
         if ImageFormatPipeline.imageExtensions.contains(outExt) {
             try await exportImages(job: job, formatExtension: outExt)
-            return
-        }
-
-        // 12. Rawvideo -> Container
-        if job.inputFormat == "rawvideo" {
-            try await encodeRawVideoToContainer(job: job)
             return
         }
 
@@ -384,7 +642,8 @@ public enum TranscodePipeline {
                 switch src {
                 case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                     .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
-                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
+                    .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
+                    .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
                     (r, c, d)
                 default: (44_100, 1, 5.0)
                 }
@@ -453,7 +712,7 @@ public enum TranscodePipeline {
                 .smptebars(let d, let f, let l),
                 .rgbtestsrc(let d, let f, let l),
                 .color(_, let d, let f, let l),
-                .pattern(_, let d, let f, let l):
+                .pattern(_, let d, let f, let l), .coreimagesrc(_, let d, let f, let l):
                 (d, f, l)
             default: (try VideoDimensions(width: 320, height: 240), 25.0, 5.0)
             }
@@ -1580,7 +1839,8 @@ public enum TranscodePipeline {
                     switch src {
                     case .sine(_, let r, let c, let d), .anullsrc(let r, let c, let d),
                         .anoisesrc(_, let r, let c, let d), .aevalsrc(_, let r, let c, let d),
-                        .sinc(let r, let c, let d), .hilbert(let r, let c, let d):
+                        .sinc(let r, let c, let d), .hilbert(let r, let c, let d),
+                        .afdelaysrc(_, _, let r, let c, let d), .afirsrc(_, _, let r, let c, let d):
                         (r, c, d)
                     default: (44_100, 1, 5.0)
                     }
@@ -1796,6 +2056,435 @@ public enum TranscodePipeline {
         case .caf: "alac"
         default: "aac"
         }
+    }
+
+    private static func runDigestFormatMuxer(job: TranscodeJob, format: String) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-digest-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rawFile = tempDir.appending(component: "stream.raw")
+        var rawJob = normJob
+        rawJob.outputPath = rawFile.path(percentEncoded: false)
+        rawJob.overwriteExisting = true
+
+        let isAudioOnly: Bool
+        if normJob.inputFormat == "lavfi", let src = try? LavfiSourceKind.parse(normJob.inputPath) {
+            isAudioOnly = !src.isVideo
+        } else if let inFmt = normJob.inputFormat, AudioSampleFormat(ffmpegFormat: inFmt) != nil {
+            isAudioOnly = true
+        } else {
+            let ext = URL(filePath: normJob.inputPath).pathExtension.lowercased()
+            isAudioOnly =
+                ["wav", "aif", "aiff", "caf", "mp3", "m4a", "flac", "ogg", "opus", "tta", "wv", "g722"].contains(ext)
+                || normJob.disableVideo
+        }
+
+        if isAudioOnly {
+            rawJob.outputFormat = "s16le"
+            try await AudioPipeline.decodeToRawPCM(job: rawJob)
+        } else {
+            rawJob.outputFormat = "rawvideo"
+            if rawJob.outputPixelFormat == nil { rawJob.outputPixelFormat = .rgba }
+            try await run(job: rawJob)
+        }
+
+        let data = try Data(contentsOf: rawFile)
+        let outputText: String
+        switch format {
+        case "md5":
+            outputText = AdditionalFormats.computeHash(data, algorithm: "md5") + "\n"
+        case "hash":
+            outputText = AdditionalFormats.computeHash(data, algorithm: "sha256") + "\n"
+        case "crc":
+            outputText = UniversalContainersAndSubtitles.formatCRCLine(data) + "\n"
+        default:  // framecrc
+            let chunkSize = max(1, min(data.count, 4096))
+            var lines = ["#tb 0: 1/25"]
+            var off = 0
+            var idx = 0
+            while off < data.count {
+                let end = min(data.count, off + chunkSize)
+                let slice = Data(data[off..<end])
+                lines.append(
+                    UniversalContainersAndSubtitles.formatFrameCRCLine(
+                        streamIndex: 0, dts: Int64(idx), pts: Int64(idx), duration: 1, data: slice))
+                off = end
+                idx += 1
+            }
+            outputText = lines.joined(separator: "\n") + "\n"
+        }
+        try await writeDataStaged(Data(outputText.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runFFMetadataExport(job: TranscodeJob) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var probeOpts = ProbeOptions(path: scope.inputs[0].path)
+        probeOpts.showFormat = true
+        probeOpts.showChapters = true
+        let probe = try await MediaProbe.inspect(options: probeOpts)
+        var tags = probe.format?.tags ?? [:]
+        for (k, v) in job.metadata { tags[k] = v }
+        let chapters: [UniversalContainersAndSubtitles.FFMetadataChapter] =
+            (probe.chapters ?? []).map { ch in
+                let startMs = Int64(((ch.start_time.flatMap(Double.init) ?? 0.0) * 1000.0).rounded())
+                let endMs = Int64(((ch.end_time.flatMap(Double.init) ?? 0.0) * 1000.0).rounded())
+                return .init(
+                    timebase: "1/1000",
+                    start: startMs,
+                    end: endMs,
+                    tags: ch.tags ?? [:]
+                )
+            }
+        let doc = UniversalContainersAndSubtitles.FFMetadataDocument(tags: tags, chapters: chapters)
+        let text = UniversalContainersAndSubtitles.serializeFFMetadata(doc)
+        try await writeDataStaged(Data(text.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runY4MMuxer(job: TranscodeJob) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-y4m-out-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rawFile = tempDir.appending(component: "frames.yuv")
+        var rawJob = normJob
+        rawJob.outputPath = rawFile.path(percentEncoded: false)
+        rawJob.outputFormat = "rawvideo"
+        rawJob.outputPixelFormat = .yuv420p
+        rawJob.overwriteExisting = true
+        try await run(job: rawJob)
+
+        let dims: VideoDimensions
+        if let outDims = normJob.outputDimensions {
+            dims = outDims
+        } else if let inDims = normJob.inputs.first?.dimensions {
+            let filters = try VideoFilter.parseChain(normJob.videoFilterGraph)
+            dims = VideoFilterProcessor(filters: filters).outputDimensions(for: inDims)
+        } else if normJob.inputFormat == "lavfi", let src = try? LavfiSourceKind.parse(normJob.inputPath) {
+            let baseDims: VideoDimensions =
+                switch src {
+                case .color(_, let d, _, _), .testsrc(let d, _, _), .testsrc2(let d, _, _),
+                    .smptebars(let d, _, _), .rgbtestsrc(let d, _, _), .pattern(_, let d, _, _),
+                    .coreimagesrc(_, let d, _, _):
+                    d
+                default: try VideoDimensions(width: 320, height: 240)
+                }
+            let filters = try VideoFilter.parseChain(normJob.videoFilterGraph)
+            dims = VideoFilterProcessor(filters: filters).outputDimensions(for: baseDims)
+        } else {
+            let probe = try await MediaProbe.inspect(path: normJob.inputPath)
+            let w = Int(probe.streams?.first(where: { $0.codec_type == "video" })?.width ?? 320)
+            let h = Int(probe.streams?.first(where: { $0.codec_type == "video" })?.height ?? 240)
+            dims = try VideoDimensions(width: w, height: h)
+        }
+
+        let fps = Int((normJob.outputFrameRate ?? normJob.inputFrameRate ?? 25.0).rounded())
+        let header = AdditionalFormats.Y4MHeader(width: dims.width, height: dims.height, fpsNum: max(1, fps), fpsDen: 1)
+        let rawBytes = try Data(contentsOf: rawFile)
+        let frameSize = header.frameByteCount
+        var frames: [Data] = []
+        var off = 0
+        while off + frameSize <= rawBytes.count {
+            frames.append(Data(rawBytes[off..<(off + frameSize)]))
+            off += frameSize
+        }
+        let y4m = AdditionalFormats.encodeY4M(header: header, frames: frames)
+        try await writeDataStaged(y4m, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runFLACMuxer(job: TranscodeJob) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+
+        let targetRate = normJob.sampleRate ?? 44_100
+        let targetChannels = min(2, max(1, normJob.channels ?? 1))
+        var samples = try await AudioPipeline.decodeInputToFloatSamples(
+            input: normJob.inputs[0], sampleRate: targetRate, channels: targetChannels)
+        let filters = try AudioFilter.parseChain(normJob.audioFilterGraph)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+        if !dsp.isIdentity {
+            dsp.process(&samples)
+            samples.append(contentsOf: dsp.flush())
+        }
+        let pcm16 = samples.map { s -> Int16 in
+            Int16(clamping: Int((max(-1.0, min(1.0, s)) * 32767.0).rounded()))
+        }
+        let flacData = try V13CodecsAndFormats.encodeFLACStream(
+            samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        try await writeDataStaged(flacData, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runTTAMuxer(job: TranscodeJob) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs, stageTTAAsWAV: false)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+
+        let filters = try AudioFilter.parseChain(normJob.audioFilterGraph)
+        let hasNoDSP = filters.isEmpty
+        let input = normJob.inputs[0]
+        let inExt = (input.format ?? URL(filePath: input.path).pathExtension).lowercased()
+
+        // 1. Direct bit-exact path for raw PCM inputs (u8, s16le, s24le)
+        if hasNoDSP, let rawFmtStr = input.format, let rawFmt = AudioSampleFormat(ffmpegFormat: rawFmtStr),
+            rawFmt == .u8 || rawFmt == .s16le || rawFmt == .s24le
+        {
+            let rawData = try Data(contentsOf: URL(filePath: input.path))
+            let sr = normJob.sampleRate ?? 44_100
+            let ch = normJob.channels ?? 1
+            let ttaData = try TTACodec.encodeRawPCM(
+                rawData, sampleRate: sr, channels: ch, bitsPerSample: rawFmt.bitDepth)
+            try await writeDataStaged(ttaData, to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        // 2. Direct bit-exact path for uncompressed PCM WAV inputs (8/16/24-bit)
+        if hasNoDSP, inExt == "wav",
+            let wavPCM = TTACodec.readLosslessPCMFromWAV(url: URL(filePath: input.path))
+        {
+            let sameRate = normJob.sampleRate == nil || normJob.sampleRate == wavPCM.sampleRate
+            let sameChannels = normJob.channels == nil || normJob.channels == wavPCM.channels
+            if sameRate && sameChannels {
+                let ttaData = try TTACodec.encode(
+                    samples: wavPCM.samples,
+                    sampleRate: wavPCM.sampleRate,
+                    channels: wavPCM.channels,
+                    bitsPerSample: wavPCM.bitsPerSample
+                )
+                try await writeDataStaged(ttaData, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+        }
+
+        // 3. Direct bit-exact path for TTA -> TTA re-encode
+        if hasNoDSP, inExt == "tta" {
+            let srcBytes = try Data(contentsOf: URL(filePath: input.path))
+            let decoded = try TTACodec.decode(srcBytes)
+            if (normJob.sampleRate == nil || normJob.sampleRate == decoded.header.sampleRate)
+                && (normJob.channels == nil || normJob.channels == decoded.header.channels)
+            {
+                let ttaData = try TTACodec.encode(
+                    samples: decoded.samples,
+                    sampleRate: decoded.header.sampleRate,
+                    channels: decoded.header.channels,
+                    bitsPerSample: decoded.header.bitsPerSample
+                )
+                try await writeDataStaged(ttaData, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+        }
+
+        // 4. General audio pipeline (lavfi, compressed inputs, resampling, or DSP filters)
+        let targetRate = normJob.sampleRate ?? 44_100
+        let targetChannels = max(1, normJob.channels ?? 1)
+        var samples = try await AudioPipeline.decodeInputToFloatSamples(
+            input: input, sampleRate: targetRate, channels: targetChannels)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+        if !dsp.isIdentity {
+            dsp.process(&samples)
+            samples.append(contentsOf: dsp.flush())
+        }
+        let pcm16 = samples.map { s -> Int16 in
+            Int16(clamping: Int((max(-1.0, min(1.0, s)) * 32767.0).rounded()))
+        }
+        let ttaData = try TTACodec.encode(
+            samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        try await writeDataStaged(ttaData, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runWavPackMuxer(job: TranscodeJob) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs, stageTTAAsWAV: false)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+
+        let filters = try AudioFilter.parseChain(normJob.audioFilterGraph)
+        let hasNoDSP = filters.isEmpty
+        let input = normJob.inputs[0]
+        let inExt = (input.format ?? URL(filePath: input.path).pathExtension).lowercased()
+
+        // 1. Direct bit-exact path for raw PCM inputs (u8, s16le, s24le)
+        if hasNoDSP, let rawFmtStr = input.format, let rawFmt = AudioSampleFormat(ffmpegFormat: rawFmtStr),
+            rawFmt == .u8 || rawFmt == .s16le || rawFmt == .s24le
+        {
+            let rawData = try Data(contentsOf: URL(filePath: input.path))
+            let sr = normJob.sampleRate ?? 44_100
+            let ch = normJob.channels ?? 1
+            let wvData = try WavPackCodec.encodeRawPCM(
+                rawData, sampleRate: sr, channels: ch, bitsPerSample: rawFmt.bitDepth)
+            try await writeDataStaged(wvData, to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+
+        // 2. Direct bit-exact path for uncompressed PCM WAV inputs (8/16/24-bit)
+        if hasNoDSP, inExt == "wav",
+            let wavPCM = TTACodec.readLosslessPCMFromWAV(url: URL(filePath: input.path))
+        {
+            let sameRate = normJob.sampleRate == nil || normJob.sampleRate == wavPCM.sampleRate
+            let sameChannels = normJob.channels == nil || normJob.channels == wavPCM.channels
+            if sameRate && sameChannels {
+                let wvData = try WavPackCodec.encode(
+                    samples: wavPCM.samples,
+                    sampleRate: wavPCM.sampleRate,
+                    channels: wavPCM.channels,
+                    bitsPerSample: wavPCM.bitsPerSample
+                )
+                try await writeDataStaged(wvData, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+        }
+
+        // 3. Direct bit-exact path for WavPack -> WavPack re-encode
+        if hasNoDSP, inExt == "wv" || inExt == "wavpack" {
+            let srcBytes = try Data(contentsOf: URL(filePath: input.path))
+            let decoded = try WavPackCodec.decode(srcBytes)
+            if (normJob.sampleRate == nil || normJob.sampleRate == decoded.info.sampleRate)
+                && (normJob.channels == nil || normJob.channels == decoded.info.channels)
+            {
+                let wvData = try WavPackCodec.encode(
+                    samples: decoded.samples,
+                    sampleRate: decoded.info.sampleRate,
+                    channels: decoded.info.channels,
+                    bitsPerSample: decoded.info.bitsPerSample
+                )
+                try await writeDataStaged(wvData, to: job.outputPath, overwrite: job.overwriteExisting)
+                return
+            }
+        }
+
+        // 4. General audio pipeline
+        let targetRate = normJob.sampleRate ?? 44_100
+        let targetChannels = max(1, normJob.channels ?? 1)
+        var samples = try await AudioPipeline.decodeInputToFloatSamples(
+            input: input, sampleRate: targetRate, channels: targetChannels)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+        if !dsp.isIdentity {
+            dsp.process(&samples)
+            samples.append(contentsOf: dsp.flush())
+        }
+        let pcm16 = samples.map { s -> Int16 in
+            Int16(clamping: Int((max(-1.0, min(1.0, s)) * 32767.0).rounded()))
+        }
+        let wvData = try WavPackCodec.encode(
+            samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        try await writeDataStaged(wvData, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runHuffYUVMuxer(job: TranscodeJob) async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-hfyu-enc-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rawFile = dir.appending(component: "frames.bgra")
+        var rawJob = job
+        rawJob.videoCodec = nil
+        rawJob.audioCodec = nil
+        rawJob.disableAudio = true
+        rawJob.outputFormat = "rawvideo"
+        rawJob.outputPixelFormat = .bgra
+        rawJob.outputPath = rawFile.path(percentEncoded: false)
+        rawJob.overwriteExisting = true
+        try await run(job: rawJob)
+
+        let rawBytes = Array(try Data(contentsOf: rawFile))
+        let fps = job.outputFrameRate ?? job.inputs.first?.frameRate ?? 25.0
+
+        // Determine frame dimensions from probe, input spec, or video filter chain
+        let filters = try VideoFilter.parseChain(job.videoFilterGraph)
+        let processor = VideoFilterProcessor(filters: filters)
+        let width: Int
+        let height: Int
+        if let dims = job.inputs.first?.dimensions {
+            let outDims = processor.outputDimensions(for: dims)
+            width = outDims.width
+            height = outDims.height
+        } else if job.inputFormat == "lavfi", let src = try? LavfiSourceKind.parse(job.inputPath) {
+            let srcDims: VideoDimensions? =
+                switch src {
+                case .testsrc(let d, _, _), .testsrc2(let d, _, _), .smptebars(let d, _, _),
+                    .rgbtestsrc(let d, _, _), .color(_, let d, _, _), .pattern(_, let d, _, _),
+                    .coreimagesrc(_, let d, _, _):
+                    d
+                default:
+                    nil
+                }
+            guard let dims = srcDims else {
+                throw FFmpegError.mediaFailure("HuffYUV requires a video source.")
+            }
+            let outDims = processor.outputDimensions(for: dims)
+            width = outDims.width
+            height = outDims.height
+        } else if let probe = try? await MediaProbe.inspect(path: job.inputPath),
+            let vs = probe.streams?.first(where: { $0.codec_type == "video" }),
+            let w = vs.width, let h = vs.height
+        {
+            let dims = try VideoDimensions(width: Int(w), height: Int(h))
+            let outDims = processor.outputDimensions(for: dims)
+            width = outDims.width
+            height = outDims.height
+        } else {
+            throw FFmpegError.mediaFailure("Cannot determine video dimensions for HuffYUV export.")
+        }
+
+        let frameSize = width * height * 4
+        guard frameSize > 0, rawBytes.count >= frameSize else {
+            throw FFmpegError.incompletePixelData
+        }
+        let frameCount = rawBytes.count / frameSize
+        let wantAlpha = (job.outputPixelFormat == .bgra || job.outputPixelFormat == .rgba)
+        var framesBGRA: [[UInt8]] = []
+        framesBGRA.reserveCapacity(frameCount)
+        for i in 0..<frameCount {
+            let base = i * frameSize
+            framesBGRA.append(Array(rawBytes[base..<(base + frameSize)]))
+        }
+        let aviData = try HuffYUVCodec.encodeAVI(
+            width: width,
+            height: height,
+            fps: fps,
+            bpp: wantAlpha ? 32 : 24,
+            framesBGRA: framesBGRA
+        )
+        try await writeDataStaged(aviData, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func exportRawVideoToImage(job: TranscodeJob, formatExtension: String) async throws {
+        guard let dims = job.inputs.first?.dimensions else {
+            throw FFmpegError.invalidArguments("Rawvideo input requires -s WxH dimensions")
+        }
+        let srcFmt = job.inputs.first?.pixelFormat ?? .rgba
+        let rawData = try Data(contentsOf: URL(filePath: job.inputPath))
+        let frameSize = srcFmt.frameByteCount(width: dims.width, height: dims.height)
+        guard rawData.count >= frameSize else {
+            throw FFmpegError.incompletePixelData
+        }
+        let filters = try VideoFilter.parseChain(job.videoFilterGraph)
+        let processor = VideoFilterProcessor(filters: filters, explicitOutputSize: job.outputDimensions)
+        let srcBytes = Array(rawData.prefix(frameSize))
+        var rgbaBytes = [UInt8](repeating: 0, count: dims.width * dims.height * 4)
+        try RawPixelPipeline.convertFrame(
+            src: srcBytes.span, srcFormat: srcFmt, srcDims: dims,
+            dst: &rgbaBytes, dstFormat: .rgba, dstDims: dims)
+        let bgra = VideoFilterProcessor.makeBGRAFromPackedRGBA(rgbaBytes, width: dims.width, height: dims.height)
+        let processed = processor.processBuffer(bgra, timeSeconds: 0, frameIndex: 0)
+        let encoded = try processor.encodeImage(from: processed, formatExtension: formatExtension)
+        try await writeDataStaged(encoded, to: job.outputPath, overwrite: job.overwriteExisting)
     }
 
     private static func writeDataStaged(_ data: Data, to path: String, overwrite: Bool?) async throws {
