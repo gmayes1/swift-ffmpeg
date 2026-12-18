@@ -32,6 +32,7 @@ extension GPUFrame {
             throw GPUError.poolAllocationFailed("CVPixelBufferCreate \(status)")
         }
         color.apply(to: created)
+        GPUTelemetry.recordCPUPixelAccess()
         CVPixelBufferLockBaseAddress(created, [])
         do {
             defer { CVPixelBufferUnlockBaseAddress(created, []) }
@@ -44,6 +45,7 @@ extension GPUFrame {
     }
 
     public func planeData() -> [PlaneData] {
+        GPUTelemetry.recordCPUPixelAccess()
         let format = pixelFormat
         return buffer.withUnsafeBuffer { pixelBuffer -> [PlaneData] in
             CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)

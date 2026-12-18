@@ -75,7 +75,7 @@ public struct GPUTranscoder: Sendable {
         var encoder: HardwareEncoder?
         var pending: [Task<GPUFrame, any Error>] = []
         var frames = 0
-        let filters = self.filters
+        let chain = GPUFilterChain(filters)
 
         func drainOne() async throws {
             let frame = try await pending.removeFirst().value
@@ -91,13 +91,7 @@ public struct GPUTranscoder: Sendable {
         do {
             for try await frame in HardwareDecoder(url: input).frames(context: context) {
                 pending.append(
-                    Task {
-                        var current = frame
-                        for filter in filters {
-                            current = try await filter.apply(to: current, context: context)
-                        }
-                        return current
-                    })
+                    Task { try await chain.apply(to: frame, context: context) })
                 if pending.count >= framesInFlight {
                     try await drainOne()
                 }
@@ -109,6 +103,7 @@ public struct GPUTranscoder: Sendable {
             try await encoder.finish()
         } catch {
             for task in pending { task.cancel() }
+            await encoder?.cancel()
             throw error
         }
 
