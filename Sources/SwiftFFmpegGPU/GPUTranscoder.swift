@@ -72,39 +72,53 @@ public struct GPUTranscoder: Sendable {
         let startCPU = ProcessCPUTime.seconds()
         let clock = ContinuousClock()
         let start = clock.now
-        var encoder: HardwareEncoder?
-        var pending: [Task<GPUFrame, any Error>] = []
-        var frames = 0
         let chain = GPUFilterChain(filters)
+        let window = framesInFlight
+        let frames = try await withThrowingTaskGroup(of: (Int, GPUFrame).self) { group in
+            var encoder: HardwareEncoder?
+            var ready: [Int: GPUFrame] = [:]
+            var nextToEncode = 0
+            var submitted = 0
+            var inFlight = 0
 
-        func drainOne() async throws {
-            let frame = try await pending.removeFirst().value
-            if encoder == nil {
-                encoder = try HardwareEncoder(
-                    outputURL: output, width: frame.width, height: frame.height, color: frame.color,
-                    bitDepth: frame.pixelFormat.bitDepth, settings: settings, context: context)
-            }
-            try await encoder?.encode(frame)
-            frames += 1
-        }
-
-        do {
-            for try await frame in HardwareDecoder(url: input).frames(context: context) {
-                pending.append(
-                    Task { try await chain.apply(to: frame, context: context) })
-                if pending.count >= framesInFlight {
-                    try await drainOne()
+            func encodeReady() async throws {
+                while let frame = ready.removeValue(forKey: nextToEncode) {
+                    if encoder == nil {
+                        encoder = try HardwareEncoder(
+                            outputURL: output, width: frame.width, height: frame.height, color: frame.color,
+                            bitDepth: frame.pixelFormat.bitDepth, settings: settings, context: context)
+                    }
+                    try await encoder?.encode(frame)
+                    nextToEncode += 1
                 }
             }
-            while !pending.isEmpty {
-                try await drainOne()
+
+            func collectOne() async throws {
+                guard let (index, frame) = try await group.next() else { return }
+                inFlight -= 1
+                ready[index] = frame
+                try await encodeReady()
             }
-            guard let encoder else { throw GPUError.readerFailed("no frames decoded from \(input.lastPathComponent)") }
-            try await encoder.finish()
-        } catch {
-            for task in pending { task.cancel() }
-            await encoder?.cancel()
-            throw error
+
+            do {
+                for try await frame in HardwareDecoder(url: input).frames(context: context) {
+                    let index = submitted
+                    group.addTask { (index, try await chain.apply(to: frame, context: context)) }
+                    submitted += 1
+                    inFlight += 1
+                    if inFlight >= window { try await collectOne() }
+                }
+                while inFlight > 0 { try await collectOne() }
+                guard let encoder else {
+                    throw GPUError.readerFailed("no frames decoded from \(input.lastPathComponent)")
+                }
+                try await encoder.finish()
+                return nextToEncode
+            } catch {
+                group.cancelAll()
+                await encoder?.cancel()
+                throw error
+            }
         }
 
         let elapsed = clock.now - start
