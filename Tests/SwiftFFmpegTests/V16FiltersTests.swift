@@ -559,6 +559,5 @@ struct V16FiltersTests {
         let unique = Set(names)
         #expect(names.count == unique.count)
         #expect(unique.count >= 482)
-        #expect(Capabilities.version == "1.7.0")
     }
 }

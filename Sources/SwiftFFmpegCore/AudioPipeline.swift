@@ -38,6 +38,23 @@ public enum AudioSampleFormat: String, Sendable {
     case g726
     case g722
     case vidc
+    case g726le
+    case s64le
+    case s64be
+    case dsdMSBF
+    case dsdLSBF
+    case adxRaw
+    case argoRaw
+    case imaSSI
+    case imaALP
+    case imaAPM
+    case imaWS
+    case swfAdpcm
+    case comfortNoise
+    case sbc
+    case aptx
+    case aptxHD
+    case mp2Raw
 
     public init?(ffmpegFormat: String) {
         switch ffmpegFormat.lowercased() {
@@ -72,19 +89,37 @@ public enum AudioSampleFormat: String, Sendable {
         case "adpcm_g726", "g726": self = .g726
         case "adpcm_g722", "g722": self = .g722
         case "vidc", "pcm_vidc": self = .vidc
+        case "g726le", "adpcm_g726le": self = .g726le
+        case "s64le", "pcm_s64le": self = .s64le
+        case "s64be", "pcm_s64be": self = .s64be
+        case "sln": self = .s16le
+        case "dsd_msbf": self = .dsdMSBF
+        case "dsd_lsbf": self = .dsdLSBF
+        case "adpcm_adx": self = .adxRaw
+        case "adpcm_argo": self = .argoRaw
+        case "adpcm_ima_ssi": self = .imaSSI
+        case "adpcm_ima_alp": self = .imaALP
+        case "adpcm_ima_apm": self = .imaAPM
+        case "adpcm_ima_ws": self = .imaWS
+        case "adpcm_swf": self = .swfAdpcm
+        case "comfortnoise": self = .comfortNoise
+        case "sbc": self = .sbc
+        case "aptx": self = .aptx
+        case "aptx_hd": self = .aptxHD
+        case "mp2": self = .mp2Raw
         default: return nil
         }
     }
 
     public var bitDepth: Int {
         switch self {
-        case .dfpwm: 1
-        case .imaAdpcm, .msAdpcm, .yamahaAdpcm, .g726, .g722: 4
-        case .u8, .s8, .mulaw, .alaw, .roqDpcm, .vidc: 8
+        case .dfpwm, .dsdMSBF, .dsdLSBF: 1
+        case .imaAdpcm, .msAdpcm, .yamahaAdpcm, .g726, .g726le, .g722, .adxRaw, .argoRaw, .imaSSI, .imaALP, .imaAPM, .imaWS, .swfAdpcm, .sbc, .aptx, .aptxHD, .mp2Raw: 4
+        case .u8, .s8, .mulaw, .alaw, .roqDpcm, .vidc, .comfortNoise: 8
         case .s16le, .s16be, .u16le, .u16be, .f16le: 16
         case .s24le, .s24be, .u24le, .u24be, .f24le, .s24daud: 24
         case .s32le, .s32be, .u32le, .u32be, .f32le, .f32be: 32
-        case .f64le, .f64be: 64
+        case .f64le, .f64be, .s64le, .s64be: 64
         }
     }
 
@@ -1191,6 +1226,56 @@ public enum AudioPipeline {
             }
             let encoded = V17AppleFrameworkCodecs.encodePCMVIDC(pcm16)
             try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .g726le:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMG726LE(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .s64le, .s64be:
+            let pcm64 = (0..<sampleCount).map {
+                Int64((Double(min(max(scratch.scaled[$0], -1.0), 1.0)) * Double(Int64.max / 2)).rounded())
+            }
+            let encoded = V18Codecs.encodePCMS64(pcm64, littleEndian: targetFormat == .s64le)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .dsdMSBF, .dsdLSBF:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeDSDMSBF(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .adxRaw:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMADX(pcm16, sampleRate: 8_000, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .argoRaw:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMArgo(pcm16, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .imaSSI, .imaALP, .imaAPM:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMIMAHighNibble(pcm16, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .imaWS:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMIMAWS(pcm16, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .swfAdpcm:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeADPCMSWF(pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .comfortNoise:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V18Codecs.encodeComfortNoise(samples: pcm16)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .sbc:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V19AudioCodecs.encodeSBC(samples: pcm16, sampleRate: 48_000, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .aptx, .aptxHD:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V19AudioCodecs.encodeAptX(pcm16, hd: targetFormat == .aptxHD)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
+        case .mp2Raw:
+            let pcm16 = (0..<sampleCount).map { Int16((min(max(scratch.scaled[$0], -1.0), 1.0) * 32767.0).rounded()) }
+            let encoded = V19AudioCodecs.encodeMP2(samples: pcm16, sampleRate: 48_000, channels: 1)
+            try encoded.withUnsafeBytes { try RawPixelPipeline.writeAll($0, to: outputFD) }
         }
     }
 
@@ -1299,6 +1384,36 @@ public enum AudioPipeline {
             return G722Codec.decode(data).map { Float($0) / 32768.0 }
         case .vidc:
             return V17AppleFrameworkCodecs.decodePCMVIDC(data).map { Float($0) / 32768.0 }
+        case .g726le:
+            return V18Codecs.decodeADPCMG726LE(data).map { Float($0) / 32768.0 }
+        case .s64le, .s64be:
+            return V18Codecs.decodePCMS64(data, littleEndian: format == .s64le).map {
+                Float(Double($0) / Double(Int64.max / 2))
+            }
+        case .dsdMSBF:
+            return V18Codecs.decodeDSD(data, lsbf: false).map { Float($0) / 32768.0 }
+        case .dsdLSBF:
+            return V18Codecs.decodeDSD(data, lsbf: true).map { Float($0) / 32768.0 }
+        case .adxRaw:
+            return V18Codecs.decodeADPCMADX(data, sampleRate: 8_000, channels: 1).map { Float($0) / 32768.0 }
+        case .argoRaw:
+            return V18Codecs.decodeADPCMArgo(data, channels: 1).map { Float($0) / 32768.0 }
+        case .imaSSI, .imaALP, .imaAPM:
+            return V18Codecs.decodeADPCMIMAHighNibble(data, channels: 1).map { Float($0) / 32768.0 }
+        case .imaWS:
+            return V18Codecs.decodeADPCMIMAWS(data, channels: 1).map { Float($0) / 32768.0 }
+        case .swfAdpcm:
+            return V18Codecs.decodeADPCMSWF(data).map { Float($0) / 32768.0 }
+        case .comfortNoise:
+            return V18Codecs.decodeComfortNoise(data).map { Float($0) / 32768.0 }
+        case .sbc:
+            return (try V19AudioCodecs.decodeSBC(data)).samples.map { Float($0) / 32768.0 }
+        case .aptx:
+            return V19AudioCodecs.decodeAptX(data, hd: false).map { Float($0) / 32768.0 }
+        case .aptxHD:
+            return V19AudioCodecs.decodeAptX(data, hd: true).map { Float($0) / 32768.0 }
+        case .mp2Raw:
+            return (try V17AppleFrameworkCodecs.decodeMPEGAudioLayer1Or2(data)).samples
         }
     }
 

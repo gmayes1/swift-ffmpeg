@@ -524,6 +524,79 @@ public struct MediaProbe: Encodable, Sendable {
         if ext == "g722", let g722Probe = try? G722Codec.probe(url: url) {
             return g722Probe
         }
+        if ["adx", "ast", "rso", "kvag", "alp", "apm", "argo_asf", "wsaud", "qoa", "dsf", "epaf", "brstm", "bfstm"]
+            .contains(ext),
+            let raw = try? Data(contentsOf: url)
+        {
+            let dec: V17RawESAndAudioContainers.DecodedAudio?
+            switch ext {
+            case "adx": dec = try? V18FormatsAndContainers.decodeADX(raw)
+            case "ast": dec = try? V18FormatsAndContainers.decodeAST(raw)
+            case "rso": dec = try? V18FormatsAndContainers.decodeRSO(raw)
+            case "kvag": dec = try? V18FormatsAndContainers.decodeKVAG(raw)
+            case "alp": dec = try? V18FormatsAndContainers.decodeALP(raw)
+            case "apm": dec = try? V18FormatsAndContainers.decodeAPM(raw)
+            case "argo_asf": dec = try? V18FormatsAndContainers.decodeArgoASF(raw)
+            case "wsaud": dec = try? V18FormatsAndContainers.decodeWSAUD(raw)
+            case "qoa": dec = try? V18Codecs.decodeQOA(raw)
+            case "dsf": dec = try? V18FormatsAndContainers.decodeDSF(raw)
+            case "epaf": dec = try? V18FormatsAndContainers.decodeEPAF(raw)
+            default: dec = try? V18FormatsAndContainers.decodeBRSTMOrBFSTM(raw)
+            }
+            if let dec {
+                return MediaProbe(
+                    streams: [
+                        Stream(
+                            index: 0, id: "0x0", codec_name: ext, codec_long_name: ext.uppercased(),
+                            codec_type: "audio", codec_tag_string: "[0][0][0][0]", media_subtype: nil,
+                            width: nil, height: nil, pix_fmt: nil, r_frame_rate: nil, avg_frame_rate: nil,
+                            start_time: "0.000000", duration: nil, bit_rate: nil, sample_fmt: "s16",
+                            sample_rate: String(dec.sampleRate), channels: UInt32(max(1, dec.channels)),
+                            bits_per_sample: 16)
+                    ],
+                    format: Format(
+                        filename: displayPath, nb_streams: 1, format_name: ext,
+                        format_long_name: ext.uppercased(), start_time: "0.000000",
+                        duration: nil, size: fileSize.map(String.init), bit_rate: nil, tags: nil)
+                )
+            }
+        }
+        if ext == "vbn", let raw = try? Data(contentsOf: url), let v = try? V18Codecs.decodeVBN(raw) {
+            return MediaProbe(
+                streams: [
+                    Stream(
+                        index: 0, id: "0x0", codec_name: "vbn", codec_long_name: "Vizrt Binary Image",
+                        codec_type: "video", codec_tag_string: "vbn", media_subtype: nil,
+                        width: Int32(v.width), height: Int32(v.height), pix_fmt: "rgba",
+                        r_frame_rate: "25/1", avg_frame_rate: "25/1", start_time: "0.000000",
+                        duration: nil, bit_rate: nil, sample_fmt: nil, sample_rate: nil,
+                        channels: nil, bits_per_sample: nil)
+                ],
+                format: Format(
+                    filename: displayPath, nb_streams: 1, format_name: "vbn_pipe",
+                    format_long_name: "piped vbn sequence", start_time: "0.000000",
+                    duration: nil, size: fileSize.map(String.init), bit_rate: nil, tags: nil)
+            )
+        }
+        if ext == "sup", let raw = try? Data(contentsOf: url),
+            let bmps = try? V18BitmapSubtitles.decodePGSSup(raw), !bmps.isEmpty
+        {
+            return MediaProbe(
+                streams: [
+                    Stream(
+                        index: 0, id: "0x0", codec_name: "hdmv_pgs_subtitle",
+                        codec_long_name: "HDMV Presentation Graphic Stream subtitles",
+                        codec_type: "subtitle", codec_tag_string: "[0][0][0][0]", media_subtype: nil,
+                        width: nil, height: nil, pix_fmt: nil, r_frame_rate: nil, avg_frame_rate: nil,
+                        start_time: "0.000000", duration: nil, bit_rate: nil, sample_fmt: nil,
+                        sample_rate: nil, channels: nil, bits_per_sample: nil)
+                ],
+                format: Format(
+                    filename: displayPath, nb_streams: 1, format_name: "sup",
+                    format_long_name: "raw HDMV Presentation Graphic Stream subtitles", start_time: "0.000000",
+                    duration: nil, size: fileSize.map(String.init), bit_rate: nil, tags: nil)
+            )
+        }
         if ["hdr", "phm", "xbm", "wbmp", "alias_pix", "pix", "tga", "targa", "rgb"].contains(ext),
             let imgProbe = try? ImageDecoders.probe(url: url, ext: ext, displayPath: displayPath)
         {

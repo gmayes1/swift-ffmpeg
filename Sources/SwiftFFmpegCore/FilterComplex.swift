@@ -76,6 +76,7 @@ public struct FilterComplexGraph: Sendable {
         case identity
         case vif
         case ssim360
+        case libvmaf(options: V18VMAFFilter.Options)
         case maskedmerge
         case maskedclamp(undershoot: Int, overshoot: Int)
         case maskedmin
@@ -485,6 +486,7 @@ public struct FilterComplexGraph: Sendable {
         case "identity": return .identity
         case "vif": return .vif
         case "ssim360": return .ssim360
+        case "libvmaf": return .libvmaf(options: V18VMAFFilter.Options.parse(argStr))
         case "maskedmerge": return .maskedmerge
         case "maskedclamp":
             let u = max(0, Int(kv["undershoot"] ?? "0") ?? 0)
@@ -1900,7 +1902,7 @@ public enum FilterComplexPipeline {
 
             case .haldclut, .lut2, .multiply, .maskedthreshold, .midequalizer, .hysteresis,
                 .convolve, .deconvolve, .xcorrelate, .varblur, .morpho, .framepack,
-                .freezeframes, .gainmap, .identity, .vif, .ssim360:
+                .freezeframes, .gainmap, .identity, .vif, .ssim360, .libvmaf:
                 let upA = try await resolveVideoPad(node.inputPads.count > 0 ? node.inputPads[0] : "0:v")
                 let upB = try await resolveVideoPad(node.inputPads.count > 1 ? node.inputPads[1] : "1:v")
                 var outW: Int? = nil
@@ -1915,6 +1917,8 @@ public enum FilterComplexPipeline {
                     }
                 }
                 let capturedOp = node.op
+                let vmafState: V18VMAFFilter.EvaluatorState? =
+                    if case .libvmaf(let opts) = node.op { V18VMAFFilter.EvaluatorState(options: opts) } else { nil }
                 videoPads[outPadName] = GenericMultiVideoPuller(
                     upstreams: [upA, upB], outWidth: outW, outHeight: outH
                 ) { frames, fIdx in
@@ -1957,6 +1961,17 @@ public enum FilterComplexPipeline {
                         let score = V16MultiStreamFilters.computeSSIM360(first: a, second: b)
                         DiagnosticContext.current.emit(
                             .info, String(format: "[ssim360] frame:%d ssim:%.6f", fIdx, score))
+                        return a
+                    case .libvmaf:
+                        if let st = vmafState {
+                            let m = st.evaluate(distorted: a, reference: b, frameIndex: fIdx)
+                            st.flushLogIfNeeded()
+                            DiagnosticContext.current.emit(
+                                .info,
+                                String(
+                                    format: "[libvmaf] frame:%d vmaf:%.4f adm2:%.4f vif0:%.4f motion2:%.4f",
+                                    fIdx, m.vmaf, m.adm2, m.vifScale0, m.motion2))
+                        }
                         return a
                     default: return a
                     }
