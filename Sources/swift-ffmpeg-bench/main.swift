@@ -38,7 +38,7 @@ struct Options {
     var width = 1920
     var height = 1080
     var bitRate = 12_000_000
-    var seconds = 10
+    var seconds = 60
     var repeats = 2
     var ffmpeg = "/opt/homebrew/bin/ffmpeg"
     var parityFrames = 60
@@ -203,11 +203,47 @@ func ffmpegZeroCopy(_ options: Options, source: URL, output: URL, codecArguments
 struct Bench {
     static func main() async {
         do {
+            if CommandLine.arguments.dropFirst().first == "transcode" {
+                try await transcodeChild(Array(CommandLine.arguments.dropFirst(2)))
+                return
+            }
             try await runBench()
         } catch {
             FileHandle.standardError.write(Data("bench failed: \(error)\n".utf8))
             exit(1)
         }
+    }
+
+    static func transcodeChild(_ arguments: [String]) async throws {
+        guard arguments.count == 5, let width = Int(arguments[2]), let height = Int(arguments[3]),
+            let bitRate = Int(arguments[4])
+        else { throw BenchError(description: "usage: transcode <input> <output> <width> <height> <bitrate>") }
+        guard let context = GPUContext.shared else { throw BenchError(description: "no Metal 4 device") }
+        let report = try await GPUTranscoder(
+            input: URL(filePath: arguments[0]), output: URL(filePath: arguments[1]),
+            filters: [Scale(width: width, height: height)],
+            settings: EncoderSettings(codec: .hevc, rateControl: .averageBitRate(bitRate))
+        ).run(context: context)
+        let encoder = JSONEncoder()
+        FileHandle.standardOutput.write(try encoder.encode(report))
+    }
+
+    static func structure(_ options: Options, _ url: URL) throws -> String {
+        let bFrames = try probe(options, url, "has_b_frames")
+        let process = Process()
+        process.executableURL = URL(filePath: options.ffmpeg).deletingLastPathComponent().appending(path: "ffprobe")
+        process.arguments = [
+            "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of",
+            "csv=p=0", url.path,
+        ]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let keyframes = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n").count
+        process.waitUntilExit()
+        let bitRate = (Double(try probe(options, url, "bit_rate")) ?? 0) / 1_000_000
+        return String(format: "%.2f Mb/s, B-frame reorder depth %@, %d keyframes", bitRate, bFrames, keyframes)
     }
 
     static func runBench() async throws {
@@ -227,17 +263,20 @@ struct Bench {
         }
 
         let oursHEVC = options.scratch.appending(path: "swift-ffmpeg-hevc.mov")
-        let hevcSettings = EncoderSettings(codec: .hevc, rateControl: .averageBitRate(options.bitRate))
+        let executable = CommandLine.arguments[0]
         let ours = try await best({
-            try await GPUTranscoder(
-                input: source, output: oursHEVC,
-                filters: [Scale(width: options.width, height: options.height)], settings: hevcSettings
-            ).run(context: context)
+            let result = try run(
+                executable,
+                [
+                    "transcode", source.path, oursHEVC.path, "\(options.width)", "\(options.height)",
+                    "\(options.bitRate)",
+                ])
+            return ExternalRun(wallSeconds: result.wall, cpuSeconds: result.cpu, frames: frames)
         }, \.wallSeconds)
         let oursQuality = try quality(options, output: oursHEVC, source: source)
         rows.append(
             Row(
-                name: "swift-ffmpeg GPU: VT decode → Metal 4 Lanczos → VT HEVC Main10",
+                name: "swift-ffmpeg: VT decode → Metal 4 Lanczos → VT HEVC Main10 (whole process)",
                 framesPerSecond: ours.framesPerSecond, cpuMillisecondsPerFrame: ours.cpuMillisecondsPerFrame,
                 wallSeconds: ours.wallSeconds, psnrY: oursQuality.psnrY, psnrU: oursQuality.psnrU, psnrV: oursQuality.psnrV, psnrAverage: oursQuality.psnrAverage))
 
@@ -246,13 +285,14 @@ struct Bench {
             try ffmpegZeroCopy(
                 options, source: source, output: ffmpegHEVC,
                 codecArguments: [
-                    "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-b:v", "\(options.bitRate)", "-tag:v", "hvc1",
+                    "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-b:v", "\(options.bitRate)", "-g", "60",
+                    "-bf", "2", "-tag:v", "hvc1",
                 ])
         }, \.wallSeconds)
         let theirsQuality = try quality(options, output: ffmpegHEVC, source: source)
         rows.append(
             Row(
-                name: "ffmpeg 9.1 zero-copy: -hwaccel videotoolbox → scale_vt → hevc_videotoolbox",
+                name: "ffmpeg 9.1: -hwaccel videotoolbox → scale_vt → hevc_videotoolbox (whole process)",
                 framesPerSecond: Double(frames) / theirs.wallSeconds,
                 cpuMillisecondsPerFrame: theirs.cpuSeconds * 1000 / Double(frames), wallSeconds: theirs.wallSeconds,
                 psnrY: theirsQuality.psnrY, psnrU: theirsQuality.psnrU, psnrV: theirsQuality.psnrV, psnrAverage: theirsQuality.psnrAverage))
@@ -286,8 +326,10 @@ struct Bench {
         for url in [oursRaw, ffmpegRaw] { try? FileManager.default.removeItem(at: url) }
 
         print("")
-        print("PSNR is against ffmpeg's software scale=lanczos+accurate_rnd+full_chroma_int of the same source.")
-        print("best of \(options.repeats) runs, \(frames) frames 3840x2160 → \(options.width)x\(options.height)")
+        print("PSNR is parity with ffmpeg's software scale=lanczos+accurate_rnd+full_chroma_int of the same source:")
+        print("it measures closeness to that one kernel, not perceptual quality; scale_vt uses a different kernel.")
+        print("fps and CPU are whole-process (launch, setup, shader compile included), best of \(options.repeats) runs,")
+        print("\(frames) frames 3840x2160 → \(options.width)x\(options.height)")
         print("")
         for row in rows {
             print(row.name)
@@ -299,7 +341,8 @@ struct Bench {
                     row.psnrU ?? .nan, row.psnrV ?? .nan, row.psnrAverage ?? .nan))
         }
         print("")
-        print("GPU telemetry (last HEVC run): \(ours.telemetry)")
+        print("swift-ffmpeg output: \(try structure(options, oursHEVC))")
+        print("ffmpeg output:       \(try structure(options, ffmpegHEVC))")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "n/a")

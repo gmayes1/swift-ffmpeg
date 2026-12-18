@@ -26,6 +26,7 @@ final class BoundedChannel<Element: Sendable>: Sendable {
     func send(_ element: Element) async {
         while true {
             let delivered: Bool = state.withLock { state in
+                if state.finished { return true }
                 if let receiver = state.waitingReceiver {
                     state.waitingReceiver = nil
                     receiver.resume(returning: element)
@@ -51,6 +52,7 @@ final class BoundedChannel<Element: Sendable>: Sendable {
 
     func sendWithoutWaiting(_ element: Element) {
         let receiver: CheckedContinuation<Element?, any Error>? = state.withLock { state in
+            if state.finished { return nil }
             if let receiver = state.waitingReceiver {
                 state.waitingReceiver = nil
                 return receiver

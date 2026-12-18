@@ -54,6 +54,7 @@ public actor HardwareEncoder {
     private let writerTask: Task<Void, any Error>
     private let telemetry: GPUTelemetry
     private let failure = OSAllocatedUnfairLock<GPUError?>(initialState: nil)
+    private var isClosed = false
     private let firstPresentationTime = OSAllocatedUnfairLock<CMTime?>(initialState: nil)
 
     public init(
@@ -121,6 +122,7 @@ public actor HardwareEncoder {
     }
 
     public func encode(_ frame: GPUFrame) async throws {
+        guard !isClosed else { throw GPUError.encoderFailed("encoder already closed", kVTInvalidSessionErr) }
         if let error = failure.withLock({ $0 }) { throw error }
         firstPresentationTime.withLock { $0 = $0 ?? frame.presentationTime }
         let telemetry = self.telemetry
@@ -145,6 +147,8 @@ public actor HardwareEncoder {
     }
 
     public func finish() async throws {
+        guard !isClosed else { throw GPUError.encoderFailed("encoder already closed", kVTInvalidSessionErr) }
+        isClosed = true
         let status = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         VTCompressionSessionInvalidate(session)
         if let error = failure.withLock({ $0 }) {
@@ -161,6 +165,15 @@ public actor HardwareEncoder {
         try await writerTask.value
     }
 
+    public func cancel() async {
+        guard !isClosed else { return }
+        isClosed = true
+        VTCompressionSessionInvalidate(session)
+        channel.finish(throwing: CancellationError())
+        _ = try? await writerTask.value
+        try? FileManager.default.removeItem(at: outputURL)
+    }
+
     @concurrent
     private static func write(
         channel: BoundedChannel<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>, to url: URL,
@@ -171,17 +184,23 @@ public actor HardwareEncoder {
             throw GPUError.writerFailed("encoder produced no samples")
         }
         let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
-        let input = AVAssetWriterInput(
-            mediaType: .video, outputSettings: nil, sourceFormatHint: first.formatDescription)
-        guard writer.canAdd(input) else { throw GPUError.writerFailed("cannot add video input") }
-        let receiver = writer.inputReceiver(for: input)
-        try writer.start()
-        writer.startSession(atSourceTime: sessionStart.withLock { $0 } ?? first.presentationTimeStamp)
-        try await receiver.append(first)
-        while let sample = try await channel.receive() {
-            try await receiver.append(sample)
+        do {
+            let input = AVAssetWriterInput(
+                mediaType: .video, outputSettings: nil, sourceFormatHint: first.formatDescription)
+            guard writer.canAdd(input) else { throw GPUError.writerFailed("cannot add video input") }
+            let receiver = writer.inputReceiver(for: input)
+            try writer.start()
+            writer.startSession(atSourceTime: sessionStart.withLock { $0 } ?? first.presentationTimeStamp)
+            try await receiver.append(first)
+            while let sample = try await channel.receive() {
+                try await receiver.append(sample)
+            }
+            receiver.finish()
+        } catch {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
-        receiver.finish()
         await writer.finishWriting()
         if writer.status != .completed {
             throw GPUError.writerFailed(writer.error.map { "\($0)" } ?? "status \(writer.status.rawValue)")

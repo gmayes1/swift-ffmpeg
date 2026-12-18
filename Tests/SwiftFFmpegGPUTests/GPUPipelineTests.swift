@@ -4,11 +4,12 @@ import Testing
 
 @testable import SwiftFFmpegGPU
 
+@Suite(.serialized, .enabled(if: GPUTestSupport.isAvailable))
 struct GPUPipelineTests {
     let context: GPUContext
 
     init() throws {
-        context = try #require(GPUContext.shared)
+        context = try #require(GPUTestSupport.context)
     }
 
     static func p010(width: Int, height: Int, luma: (Int, Int) -> UInt16, chroma: (Int, Int) -> (UInt16, UInt16))
@@ -30,12 +31,6 @@ struct GPUPipelineTests {
         }
     }
 
-    static func temporaryDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "swift-ffmpeg-gpu-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
     static func codes(_ frame: GPUFrame) -> (luma: [UInt16], chroma: [UInt16]) {
         frame.planeData().enumerated().map { index, plane in
             let perRow = index == 0 ? plane.width : plane.width * 2
@@ -43,10 +38,46 @@ struct GPUPipelineTests {
         }.splat()
     }
 
-    @Test func `shaders compile into every pipeline`() {
-        for name in ["resample_pass", "ycbcr_to_rgba", "rgba_to_luma", "rgba_to_chroma"] {
-            #expect(context.pipelines[name] != nil)
-        }
+    @Test func `every built-in kernel compiles`() throws {
+        let kernels = [
+            Scale.kernel, ConvertPixelFormat.ycbcrToRGBA, ConvertPixelFormat.rgbaToLuma,
+            ConvertPixelFormat.rgbaToChroma, ConvertPixelFormat.copyPlane,
+        ]
+        try context.prepare(kernels)
+        #expect(Set(kernels.map(\.name)).isSubset(of: context.compiledKernelNames))
+    }
+
+    @Test func `a chain of filters runs as one GPU submission`() async throws {
+        let source = try Self.p010(width: 640, height: 360, luma: { x, _ in UInt16(200 + x % 400) }, chroma: { _, _ in (500, 520) })
+        let chain = GPUFilterChain([
+            Scale(width: 320, height: 180), ConvertPixelFormat(to: .rgba16f), ConvertPixelFormat(to: .yuv420p10),
+        ])
+        let before = context.telemetry.snapshot.gpuSubmissions
+        let output = try await chain.apply(to: source, context: context)
+        #expect(context.telemetry.snapshot.gpuSubmissions - before == 1)
+        #expect(output.width == 320 && output.pixelFormat == .yuv420p10)
+        #expect(output.color.matrix == .bt2020)
+    }
+
+    @Test func `reading or filling pixels on the CPU is counted`() throws {
+        let before = context.telemetry.snapshot.cpuPixelAccesses
+        let frame = try Self.p010(width: 64, height: 64, luma: { _, _ in 512 }, chroma: { _, _ in (512, 512) })
+        _ = frame.planeData()
+        #expect(context.telemetry.snapshot.cpuPixelAccesses - before == 2)
+    }
+
+    @Test(.enabled(if: FFmpegTool.isAvailable), arguments: [(1920, 1080), (960, 540), (2560, 1440)])
+    func `Lanczos scaling matches ffmpeg's software Lanczos`(size: (Int, Int)) async throws {
+        let directory = try GPUTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try FFmpegParity.fixture(in: directory, width: 1280, height: 720, frames: 4)
+        let reference = try FFmpegParity.reference(
+            source: source, filterGraph: "scale=\(size.0):\(size.1):flags=lanczos+accurate_rnd+full_chroma_int",
+            frames: 4)
+        let ours = try await FFmpegParity.ours(
+            source: source, chain: GPUFilterChain([Scale(width: size.0, height: size.1)]), frames: 4, context: context)
+        let psnr = try FFmpegParity.psnr(ours.data, reference, width: size.0, height: size.1)
+        #expect(psnr.minimum >= 55, "\(psnr)")
     }
 
     @Test(arguments: [ResampleKernel.lanczos(), .bicubic(), .bilinear])
@@ -88,7 +119,7 @@ struct GPUPipelineTests {
     }
 
     @Test func `a 10-bit HDR10 encode decodes back as 10-bit HDR10 with every frame`() async throws {
-        let directory = try Self.temporaryDirectory()
+        let directory = try GPUTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "round-trip.mov")
         var color = ColorDescription.hdr10
@@ -125,12 +156,13 @@ struct GPUPipelineTests {
         #expect(decoded.first?.color.primaries == .bt2020)
         #expect(decoded.first?.color.transfer == .pq)
         #expect(decoded.first?.color.matrix == .bt2020)
+        #expect(decoded.first?.color.contentLightLevel == color.contentLightLevel)
         let times = decoded.map(\.presentationTime.seconds)
         #expect(times == times.sorted())
     }
 
     @Test func `untagged input stays untagged instead of gaining invented BT.709 tags`() async throws {
-        let directory = try Self.temporaryDirectory()
+        let directory = try GPUTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "untagged.mov")
         let encoder = try HardwareEncoder(
@@ -154,7 +186,7 @@ struct GPUPipelineTests {
     }
 
     @Test func `the transcoder scales 4K-shaped input on the GPU without CPU pixel access`() async throws {
-        let directory = try Self.temporaryDirectory()
+        let directory = try GPUTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appending(path: "source.mov")
         let encoder = try HardwareEncoder(
