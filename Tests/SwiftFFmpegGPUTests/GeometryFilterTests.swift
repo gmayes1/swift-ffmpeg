@@ -21,7 +21,9 @@ enum GeometryParity {
         }
 
         func frameBytes(width: Int, height: Int) -> Int {
-            zip(planeSizes(width: width, height: height), bytesPerPixel).reduce(0) { $0 + $1.0.width * $1.0.height * $1.1 }
+            zip(planeSizes(width: width, height: height), bytesPerPixel).reduce(0) {
+                $0 + $1.0.width * $1.0.height * $1.1
+            }
         }
     }
 
@@ -99,9 +101,10 @@ enum GeometryParity {
 }
 
 extension GPUPipelineTests {
-    static let geometryColor = ColorDescription.hdr10
+    fileprivate static let geometryColor = ColorDescription.hdr10
 
-    func p010Parity(_ chain: GPUFilterChain, filterGraph: String, label: String, frames: Int = 4) async throws
+    fileprivate func p010Parity(_ chain: GPUFilterChain, filterGraph: String, label: String, frames: Int = 4)
+        async throws
         -> PlanePSNR
     {
         let directory = try GPUTestSupport.temporaryDirectory()
@@ -115,7 +118,7 @@ extension GPUPipelineTests {
         return psnr
     }
 
-    func rawParity(
+    fileprivate func rawParity(
         _ raw: GeometryParity.RawFormat, filter: any GPUFilter, filterGraph: String, width: Int = 640,
         height: Int = 360
     ) async throws -> (ours: Data, reference: Data, format: FrameFormat) {
@@ -156,20 +159,31 @@ extension GPUPipelineTests {
         let ffmpegCodes = (y: Int(samples[0]), cb: Int(samples[1440 * 900]), cr: Int(samples[1440 * 900 + 1]))
         let psnr = try await p010Parity(
             GPUFilterChain([
-                Pad(width: 1440, height: 900, x: 80, y: 90, color: .codes(y: ffmpegCodes.y, cb: ffmpegCodes.cb, cr: ffmpegCodes.cr))
+                Pad(
+                    width: 1440, height: 900, x: 80, y: 90,
+                    color: .codes(y: ffmpegCodes.y, cb: ffmpegCodes.cb, cr: ffmpegCodes.cr))
             ]), filterGraph: graph, label: "Pad(codes)", frames: 1)
         #expect(psnr.minimum == .infinity, "\(psnr)")
 
         let format = FrameFormat(width: 1440, height: 900, pixelFormat: .yuv420p10, color: Self.geometryColor)
         let ours = PadColor.rgb(red: 0x33 / 255, green: 0x66 / 255, blue: 0xCC / 255).planeValues(for: format)
         let scale = YCbCrParameters(color: Self.geometryColor, format: .yuv420p10).codeScale
-        let ourCodes = (Int((ours[0].x * scale).rounded()), Int((ours[1].x * scale).rounded()), Int((ours[1].y * scale).rounded()))
+        let ourCodes = (
+            Int((ours[0].x * scale).rounded()), Int((ours[1].x * scale).rounded()), Int((ours[1].y * scale).rounded())
+        )
         let rgbPSNR = try await p010Parity(
-            GPUFilterChain([Pad(width: 1440, height: 900, x: 80, y: 90, color: .rgb(red: 0x33 / 255, green: 0x66 / 255, blue: 0xCC / 255))]),
+            GPUFilterChain([
+                Pad(
+                    width: 1440, height: 900, x: 80, y: 90,
+                    color: .rgb(red: 0x33 / 255, green: 0x66 / 255, blue: 0xCC / 255))
+            ]),
             filterGraph: graph, label: "Pad(rgb)", frames: 1)
         GeometryParity.report(
-            "pad fill 0x3366CC BT.2020 video range: ffmpeg Y/Cb/Cr \(ffmpegCodes.y)/\(ffmpegCodes.cb)/\(ffmpegCodes.cr), ours \(ourCodes.0)/\(ourCodes.1)/\(ourCodes.2), whole frame \(rgbPSNR)")
-        #expect(abs(ourCodes.0 - ffmpegCodes.y) <= 3 && abs(ourCodes.1 - ffmpegCodes.cb) <= 4 && abs(ourCodes.2 - ffmpegCodes.cr) <= 4)
+            "pad fill 0x3366CC BT.2020 video range: ffmpeg Y/Cb/Cr \(ffmpegCodes.y)/\(ffmpegCodes.cb)/\(ffmpegCodes.cr), ours \(ourCodes.0)/\(ourCodes.1)/\(ourCodes.2), whole frame \(rgbPSNR)"
+        )
+        #expect(
+            abs(ourCodes.0 - ffmpegCodes.y) <= 3 && abs(ourCodes.1 - ffmpegCodes.cb) <= 4
+                && abs(ourCodes.2 - ffmpegCodes.cr) <= 4)
     }
 
     @Test(.enabled(if: FFmpegTool.isAvailable), arguments: Transpose.Direction.allCases)
@@ -180,17 +194,23 @@ extension GPUPipelineTests {
         #expect(psnr.minimum == .infinity, "\(psnr)")
     }
 
-    @Test(.enabled(if: FFmpegTool.isAvailable), arguments: [
-        (Flip.horizontal, "hflip"), (Flip.vertical, "vflip"), (Flip(horizontal: true, vertical: true), "hflip,vflip"),
-    ])
+    @Test(
+        .enabled(if: FFmpegTool.isAvailable),
+        arguments: [
+            (Flip.horizontal, "hflip"), (Flip.vertical, "vflip"),
+            (Flip(horizontal: true, vertical: true), "hflip,vflip"),
+        ])
     func `flipping P010 matches ffmpeg hflip and vflip bit for bit`(flip: Flip, graph: String) async throws {
         let psnr = try await p010Parity(GPUFilterChain([flip]), filterGraph: graph, label: "Flip")
         #expect(psnr.minimum == .infinity, "\(psnr)")
     }
 
-    @Test(.enabled(if: FFmpegTool.isAvailable), arguments: [
-        (Rotate.Angle.degrees90, "transpose=clock"), (.degrees180, "hflip,vflip"), (.degrees270, "transpose=cclock"),
-    ])
+    @Test(
+        .enabled(if: FFmpegTool.isAvailable),
+        arguments: [
+            (Rotate.Angle.degrees90, "transpose=clock"), (.degrees180, "hflip,vflip"),
+            (.degrees270, "transpose=cclock"),
+        ])
     func `rotating P010 matches ffmpeg bit for bit`(angle: Rotate.Angle, graph: String) async throws {
         let psnr = try await p010Parity(GPUFilterChain([Rotate(angle)]), filterGraph: graph, label: "Rotate(\(angle))")
         #expect(psnr.minimum == .infinity, "\(psnr)")
@@ -201,7 +221,8 @@ extension GPUPipelineTests {
         let chain = GPUFilterChain([
             Crop(x: 160, y: 90, width: 960, height: 540), Scale(width: 640, height: 360), Transpose(.clockwise),
         ])
-        let source = try Self.p010(width: 1280, height: 720, luma: { x, y in UInt16(64 + (x + y) % 800) }, chroma: { _, _ in (500, 520) })
+        let source = try Self.p010(
+            width: 1280, height: 720, luma: { x, y in UInt16(64 + (x + y) % 800) }, chroma: { _, _ in (500, 520) })
         let before = context.telemetry.snapshot.gpuSubmissions
         let output = try await chain.apply(to: source, context: context)
         #expect(context.telemetry.snapshot.gpuSubmissions - before == 1)
@@ -213,9 +234,11 @@ extension GPUPipelineTests {
         #expect(psnr.minimum >= 55, "\(psnr)")
     }
 
-    @Test(.enabled(if: FFmpegTool.isAvailable), arguments: [
-        GeometryParity.RawFormat.p210, .nv12, .rgba16f,
-    ])
+    @Test(
+        .enabled(if: FFmpegTool.isAvailable),
+        arguments: [
+            GeometryParity.RawFormat.p210, .nv12, .rgba16f,
+        ])
     func `crop pad and flip match ffmpeg bit for bit in every format`(raw: GeometryParity.RawFormat) async throws {
         let cropX = raw.format == .rgba16f ? 33 : 34
         let cropY = raw.format.chromaSubsampling.vertical == 2 ? 20 : 21
@@ -232,7 +255,8 @@ extension GPUPipelineTests {
             #expect(exact, "\(raw) \(graph)")
         }
         let padGraph = "pad=720:400:40:20:color=\(fill)"
-        let referencePad = try await rawParity(raw, filter: Pad(width: 720, height: 400, x: 40, y: 20), filterGraph: padGraph)
+        let referencePad = try await rawParity(
+            raw, filter: Pad(width: 720, height: 400, x: 40, y: 20), filterGraph: padGraph)
         let padColor: PadColor
         switch raw.format {
         case .rgba16f:
@@ -247,23 +271,35 @@ extension GPUPipelineTests {
                 padColor = .codes(y: Int(bytes[0]), cb: Int(bytes[lumaCount]), cr: Int(bytes[lumaCount + 1]))
             }
         }
-        let pad = try await rawParity(raw, filter: Pad(width: 720, height: 400, x: 40, y: 20, color: padColor), filterGraph: padGraph)
+        let pad = try await rawParity(
+            raw, filter: Pad(width: 720, height: 400, x: 40, y: 20, color: padColor), filterGraph: padGraph)
         let exact =
             raw.format.bitDepth == 10
             ? GeometryParity.samples10(pad.ours) == GeometryParity.samples10(pad.reference) : pad.ours == pad.reference
         let containerNote =
-            pad.ours == pad.reference ? "" : " (10-bit codes equal; ffmpeg leaves non-zero low padding bits in the fill)"
-        GeometryParity.report("\(raw) Pad(\(padColor)) [\(padGraph)]: \(exact ? "bit-exact" : "DIFFERS")\(containerNote)")
+            pad.ours == pad.reference
+            ? "" : " (10-bit codes equal; ffmpeg leaves non-zero low padding bits in the fill)"
+        GeometryParity.report(
+            "\(raw) Pad(\(padColor)) [\(padGraph)]: \(exact ? "bit-exact" : "DIFFERS")\(containerNote)")
         #expect(exact, "\(raw) \(padGraph)")
     }
 
     @Test(.enabled(if: FFmpegTool.isAvailable), arguments: [GeometryParity.RawFormat.nv12, .rgba16f])
-    func `transpose matches ffmpeg bit for bit for NV12 and RGBA16F`(raw: GeometryParity.RawFormat) async throws {
+    func `transpose and rotate match ffmpeg bit for bit for NV12 and RGBA16F`(raw: GeometryParity.RawFormat)
+        async throws
+    {
         for direction in Transpose.Direction.allCases {
-            let result = try await rawParity(raw, filter: Transpose(direction), filterGraph: "transpose=\(direction.rawValue)")
+            let result = try await rawParity(
+                raw, filter: Transpose(direction), filterGraph: "transpose=\(direction.rawValue)")
             let exact = result.ours == result.reference
             GeometryParity.report("\(raw) Transpose(\(direction)): \(exact ? "bit-exact" : "DIFFERS")")
             #expect(exact, "\(raw) transpose=\(direction.rawValue)")
+        }
+        for (angle, graph) in [(Rotate.Angle.degrees90, "transpose=clock"), (.degrees270, "transpose=cclock")] {
+            let result = try await rawParity(raw, filter: Rotate(angle), filterGraph: graph)
+            let exact = result.ours == result.reference
+            GeometryParity.report("\(raw) Rotate(\(angle)): \(exact ? "bit-exact" : "DIFFERS")")
+            #expect(exact, "\(raw) \(graph)")
         }
     }
 
@@ -282,10 +318,25 @@ extension GPUPipelineTests {
         let lumaPSNR = GeometryParity.psnr10(Array(ours[..<lumaCount]), Array(reference[..<lumaCount]))
         let chromaPSNR = GeometryParity.psnr10(Array(ours[lumaCount...]), Array(reference[lumaCount...]))
         GeometryParity.report(
-            String(format: "p210le Transpose(\(direction)): luma %@, chroma %.2f dB vs ffmpeg's auto-scaled path",
+            String(
+                format: "p210le Transpose(\(direction)): luma %@, chroma %.2f dB vs ffmpeg's auto-scaled path",
                 lumaPSNR.isInfinite ? "bit-exact" : String(format: "%.2f dB", lumaPSNR), chromaPSNR))
         #expect(lumaPSNR == .infinity)
         #expect(chromaPSNR >= 32)
+
+        let sited =
+            "scale=in_chroma_loc=left:flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp,format=yuv444p10le,"
+            + "transpose=\(direction.rawValue),scale=out_chroma_loc=left:flags=lanczos+accurate_rnd+full_chroma_int"
+        let matched = try await rawParity(
+            .p210, filter: Transpose(direction), filterGraph: sited, width: width, height: height)
+        let matchedReference = GeometryParity.samples10(matched.reference)
+        let matchedPSNR = GeometryParity.psnr10(Array(ours[lumaCount...]), Array(matchedReference[lumaCount...]))
+        GeometryParity.report(
+            String(
+                format:
+                    "p210le Transpose(\(direction)): chroma %.2f dB vs ffmpeg Lanczos via yuv444p10 with left chroma siting",
+                matchedPSNR))
+        #expect(matchedPSNR >= 60)
 
         let directory = try GPUTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -296,6 +347,20 @@ extension GPUPipelineTests {
         #expect(Array(ours[lumaCount...]) == expected)
     }
 
+    @Test(arguments: [Rotate.Angle.degrees90, .degrees270])
+    func `rotating P210 by a quarter turn equals the matching transpose`(angle: Rotate.Angle) async throws {
+        let source = try GPUFrame(width: 64, height: 36, format: .yuv422p10, color: .hdr10) { plane in
+            for y in 0..<plane.height {
+                let row = plane.row(y, as: UInt16.self)
+                for x in 0..<(plane.bytesPerRow / 2) { row[x] = UInt16((x * 37 + y * 101) % 1024) << 6 }
+            }
+        }
+        let rotated = try await Rotate(angle).apply(to: source, context: context)
+        let transposed = try await Transpose(angle == .degrees90 ? .clockwise : .counterclockwise)
+            .apply(to: source, context: context)
+        #expect(GeometryParity.bytes(of: rotated, .p210) == GeometryParity.bytes(of: transposed, .p210))
+    }
+
     @Test(.enabled(if: FFmpegTool.isAvailable))
     func `transposing P210 twice keeps chroma at least as close to the source as ffmpeg does`() async throws {
         let (width, height) = (640, 360)
@@ -303,7 +368,8 @@ extension GPUPipelineTests {
         let directory = try GPUTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try GeometryParity.source(.p210, width: width, height: height, in: directory)
-        let input = try GeometryParity.frame(.p210, bytes: source.bytes, width: width, height: height, color: Self.geometryColor)
+        let input = try GeometryParity.frame(
+            .p210, bytes: source.bytes, width: width, height: height, color: Self.geometryColor)
         let roundTrip = try await GPUFilterChain([Transpose(.counterclockwiseFlip), Transpose(.counterclockwiseFlip)])
             .apply(to: input, context: context)
         let original = GeometryParity.samples10(source.bytes)
@@ -315,11 +381,15 @@ extension GPUPipelineTests {
         let oursPSNR = GeometryParity.psnr10(Array(ours[lumaCount...]), Array(original[lumaCount...]))
         let ffmpegPSNR = GeometryParity.psnr10(Array(ffmpeg[lumaCount...]), Array(original[lumaCount...]))
         GeometryParity.report(
-            String(format: "p210le transpose round trip chroma vs source: ours %.2f dB, ffmpeg %.2f dB", oursPSNR, ffmpegPSNR))
+            String(
+                format: "p210le transpose round trip chroma vs source: ours %.2f dB, ffmpeg %.2f dB", oursPSNR,
+                ffmpegPSNR))
         #expect(oursPSNR >= ffmpegPSNR)
     }
 
-    static func cositedTranspose422Chroma(input: [UInt16], width: Int, height: Int, direction: Transpose.Direction)
+    fileprivate static func cositedTranspose422Chroma(
+        input: [UInt16], width: Int, height: Int, direction: Transpose.Direction
+    )
         -> [UInt16]
     {
         let halfPel = [157, -35, 6]
@@ -333,7 +403,9 @@ extension GPUPipelineTests {
         func column(_ u: Int, _ row: Int, _ component: Int) -> Int {
             if u % 2 == 0 { return code(u / 2, row, component) * 256 }
             let k = (u - 1) / 2
-            return (0..<3).reduce(0) { $0 + halfPel[$1] * (code(k - $1, row, component) + code(k + 1 + $1, row, component)) }
+            return (0..<3).reduce(0) {
+                $0 + halfPel[$1] * (code(k - $1, row, component) + code(k + 1 + $1, row, component))
+            }
         }
         var output = [UInt16](repeating: 0, count: outputChromaWidth * outputHeight * 2)
         for cy in 0..<outputHeight {
@@ -344,9 +416,12 @@ extension GPUPipelineTests {
                 for component in 0..<2 {
                     var sum = decimation[0] * column(u, v, component)
                     for d in 1..<6 where decimation[d] != 0 {
-                        sum += decimation[d] * (column(u, max(v - d, 0), component) + column(u, min(v + d, height - 1), component))
+                        sum +=
+                            decimation[d]
+                            * (column(u, max(v - d, 0), component) + column(u, min(v + d, height - 1), component))
                     }
-                    output[(cy * outputChromaWidth + cx) * 2 + component] = UInt16(min(max((sum + 32768) >> 16, 0), 1023))
+                    output[(cy * outputChromaWidth + cx) * 2 + component] = UInt16(
+                        min(max((sum + 32768) >> 16, 0), 1023))
                 }
             }
         }
@@ -357,17 +432,35 @@ extension GPUPipelineTests {
         func format(_ pixelFormat: GPUPixelFormat, _ width: Int = 640, _ height: Int = 360) -> FrameFormat {
             FrameFormat(width: width, height: height, pixelFormat: pixelFormat, color: .sdr709)
         }
-        #expect(throws: GPUError.self) { try Crop(x: 1, y: 0, width: 320, height: 180).outputFormat(for: format(.yuv420p10)) }
-        #expect(throws: GPUError.self) { try Crop(x: 0, y: 1, width: 320, height: 180).outputFormat(for: format(.nv12)) }
-        #expect(throws: GPUError.self) { try Crop(x: 0, y: 0, width: 321, height: 180).outputFormat(for: format(.yuv422p10)) }
-        #expect(throws: GPUError.self) { try Crop(x: 400, y: 0, width: 320, height: 180).outputFormat(for: format(.rgba16f)) }
-        #expect(throws: Never.self) { try Crop(x: 0, y: 1, width: 320, height: 181).outputFormat(for: format(.yuv422p10)) }
-        #expect(throws: Never.self) { try Crop(x: 1, y: 1, width: 321, height: 181).outputFormat(for: format(.rgba16f)) }
-        #expect(throws: GPUError.self) { try Pad(width: 700, height: 400, x: 1, y: 0).outputFormat(for: format(.yuv420p10)) }
+        #expect(throws: GPUError.self) {
+            try Crop(x: 1, y: 0, width: 320, height: 180).outputFormat(for: format(.yuv420p10))
+        }
+        #expect(throws: GPUError.self) {
+            try Crop(x: 0, y: 1, width: 320, height: 180).outputFormat(for: format(.nv12))
+        }
+        #expect(throws: GPUError.self) {
+            try Crop(x: 0, y: 0, width: 321, height: 180).outputFormat(for: format(.yuv422p10))
+        }
+        #expect(throws: GPUError.self) {
+            try Crop(x: 400, y: 0, width: 320, height: 180).outputFormat(for: format(.rgba16f))
+        }
+        #expect(throws: Never.self) {
+            try Crop(x: 0, y: 1, width: 320, height: 181).outputFormat(for: format(.yuv422p10))
+        }
+        #expect(throws: Never.self) {
+            try Crop(x: 1, y: 1, width: 321, height: 181).outputFormat(for: format(.rgba16f))
+        }
+        #expect(throws: GPUError.self) {
+            try Pad(width: 700, height: 400, x: 1, y: 0).outputFormat(for: format(.yuv420p10))
+        }
         #expect(throws: GPUError.self) { try Pad(width: 700, height: 401, x: 0, y: 0).outputFormat(for: format(.nv12)) }
-        #expect(throws: GPUError.self) { try Pad(width: 700, height: 400).outputFormat(for: format(.yuv420p10, 639, 360)) }
+        #expect(throws: GPUError.self) {
+            try Pad(width: 700, height: 400).outputFormat(for: format(.yuv420p10, 639, 360))
+        }
         #expect(throws: GPUError.self) { try Pad(width: 600, height: 400).outputFormat(for: format(.yuv420p10)) }
-        #expect(throws: Never.self) { try Pad(width: 700, height: 401, x: 2, y: 1).outputFormat(for: format(.yuv422p10)) }
+        #expect(throws: Never.self) {
+            try Pad(width: 700, height: 401, x: 2, y: 1).outputFormat(for: format(.yuv422p10))
+        }
     }
 
     @Test func `pad colours follow the frame's matrix and range`() {
