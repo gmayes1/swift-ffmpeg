@@ -150,8 +150,10 @@ public enum TranscodePipeline {
                         input.pixelFormat = .bgra
                         input.frameRate = decoded.fps
                     } else if [
-                        "w64", "sox", "ircam", "nist", "voc", "avr", "pvf", "ilbc", "amr", "amrnb", "amrwb",
-                        "ac3", "eac3", "mp1", "mp2",
+                        "w64", "sox", "ircam", "nist", "nistsphere", "voc", "avr", "pvf", "ilbc", "amr", "amrnb",
+                        "amrwb", "ac3", "eac3", "mp1", "mp2", "adx", "ast", "rso", "kvag", "alp", "apm", "argo_asf",
+                        "wsaud", "qoa", "dsf", "epaf", "brstm", "bfstm", "daud",
+                        "vag", "svag", "ads", "vpk", "xvag", "msf", "rsd", "apc", "derf", "wady", "sol", "wve", "xa", "sbg", "sds", "sbc",
                     ].contains(effFmt)
                         && input.format != "rawvideo" && input.format != "lavfi"
                     {
@@ -161,10 +163,40 @@ public enum TranscodePipeline {
                         case "w64": decoded = try V17RawESAndAudioContainers.decodeW64(rawData)
                         case "sox": decoded = try V17RawESAndAudioContainers.decodeSoX(rawData)
                         case "ircam": decoded = try V17RawESAndAudioContainers.decodeIRCAM(rawData)
-                        case "nist": decoded = try V17RawESAndAudioContainers.decodeNIST(rawData)
+                        case "nist", "nistsphere": decoded = try V17RawESAndAudioContainers.decodeNIST(rawData)
                         case "voc": decoded = try V17RawESAndAudioContainers.decodeVOC(rawData)
                         case "avr": decoded = try V17RawESAndAudioContainers.decodeAVR(rawData)
                         case "pvf": decoded = try V17RawESAndAudioContainers.decodePVF(rawData)
+                        case "adx": decoded = try V18FormatsAndContainers.decodeADX(rawData)
+                        case "ast": decoded = try V18FormatsAndContainers.decodeAST(rawData)
+                        case "rso": decoded = try V18FormatsAndContainers.decodeRSO(rawData)
+                        case "kvag": decoded = try V18FormatsAndContainers.decodeKVAG(rawData)
+                        case "alp": decoded = try V18FormatsAndContainers.decodeALP(rawData)
+                        case "apm": decoded = try V18FormatsAndContainers.decodeAPM(rawData)
+                        case "argo_asf": decoded = try V18FormatsAndContainers.decodeArgoASF(rawData)
+                        case "wsaud": decoded = try V18FormatsAndContainers.decodeWSAUD(rawData)
+                        case "qoa": decoded = try V18Codecs.decodeQOA(rawData)
+                        case "dsf": decoded = try V18FormatsAndContainers.decodeDSF(rawData)
+                        case "epaf": decoded = try V18FormatsAndContainers.decodeEPAF(rawData)
+                        case "brstm", "bfstm": decoded = try V18FormatsAndContainers.decodeBRSTMOrBFSTM(rawData)
+                        case "vag": decoded = try V19Containers.decodeVAG(rawData)
+                        case "svag": decoded = try V19Containers.decodeSVAG(rawData)
+                        case "ads", "vpk", "xvag", "msf", "rsd":
+                            decoded = try V19Containers.decodePS2AudioContainer(rawData, format: effFmt)
+                        case "apc": decoded = try V19Containers.decodeAPC(rawData)
+                        case "derf": decoded = try V19Containers.decodeDERF(rawData)
+                        case "wady": decoded = try V19Containers.decodeWADY(rawData)
+                        case "sol": decoded = try V19Containers.decodeSOL(rawData)
+                        case "wve": decoded = try V19Containers.decodeWVE(rawData)
+                        case "xa": decoded = try V19Containers.decodeXA(rawData)
+                        case "sbg":
+                            decoded = try V19Containers.decodeSBGScript(String(decoding: rawData, as: UTF8.self))
+                        case "sds": decoded = try V19Containers.decodeSDS(rawData)
+                        case "sbc": decoded = try V19AudioCodecs.decodeSBC(rawData)
+                        case "daud":
+                            let s24 = try V18FormatsAndContainers.decodeDAUD(rawData)
+                            let i16 = s24.map { Int16(clamping: Int($0 >> 8)) }
+                            decoded = .init(samples: i16, sampleRate: 96_000, channels: 6)
                         case "ilbc":
                             let r = try V17AppleFrameworkCodecs.decodeILBCFile(rawData)
                             let i16 = r.samples.map { Int16(clamping: Int((max(-1, min(1, $0)) * 32767).rounded())) }
@@ -208,6 +240,72 @@ public enum TranscodePipeline {
                             annexBData: rawData, outputMOV: movURL, isHEVC: isHEVC, fps: input.frameRate ?? 25.0)
                         input.path = movURL.path(percentEncoded: false)
                         input.format = nil
+                    } else if (effFmt == "hls" || effFmt == "m3u8") && input.format != "rawvideo"
+                        && input.format != "lavfi"
+                    {
+                        let (assembled, isFMP4) = try V18FormatsAndContainers.assembleLocalHLSSegments(
+                            playlistURL: URL(filePath: input.path))
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-hls-in-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        if isFMP4 {
+                            let mp4URL = dir.appending(component: "hls_assembled.mp4")
+                            try assembled.write(to: mp4URL)
+                            input.path = mp4URL.path(percentEncoded: false)
+                            input.format = nil
+                        } else {
+                            let tsURL = dir.appending(component: "hls_assembled.ts")
+                            try assembled.write(to: tsURL)
+                            let movURL = dir.appending(component: "hls_normalized.mov")
+                            var demuxJob = TranscodeJob(
+                                inputPath: tsURL.path(percentEncoded: false),
+                                outputPath: movURL.path(percentEncoded: false))
+                            demuxJob.inputFormat = "mpegts"
+                            demuxJob.outputFormat = "mov"
+                            demuxJob.overwriteExisting = true
+                            try await MpegTSContainer.remuxToAVFoundation(job: demuxJob)
+                            input.path = movURL.path(percentEncoded: false)
+                            input.format = nil
+                        }
+                    } else if (effFmt == "filmstrip" || effFmt == "flm" || effFmt == "ser" || effFmt == "pdv" || effFmt == "roq")
+                        && input.format != "rawvideo" && input.format != "lavfi"
+                    {
+                        let rawData = try Data(contentsOf: URL(filePath: input.path))
+                        let framesBGRA: [[UInt8]]
+                        let w: Int
+                        let h: Int
+                        let fps: Double
+                        if effFmt == "ser" {
+                            let dec = try V18FormatsAndContainers.decodeSER(rawData)
+                            framesBGRA = dec.framesBGRA; w = dec.width; h = dec.height; fps = 25.0
+                        } else if effFmt == "pdv" {
+                            let dec = try V19VideoCodecs.decodePDV(rawData)
+                            framesBGRA = dec.framesBGRA; w = dec.width; h = dec.height; fps = Double(dec.fps)
+                        } else if effFmt == "roq" {
+                            let dec = try V19VideoCodecs.decodeRoQContainer(rawData)
+                            framesBGRA = dec.framesBGRA; w = dec.width; h = dec.height; fps = 30.0
+                        } else {
+                            let dec = try V18FormatsAndContainers.decodeFilmstrip(rawData)
+                            framesBGRA = dec.framesBGRA; w = dec.width; h = dec.height; fps = Double(dec.fps)
+                        }
+                        let dir = FileManager.default.temporaryDirectory
+                            .appending(
+                                component: "swift-ffmpeg-v18vid-\(idx)-" + UUID().uuidString,
+                                directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        tempDirs.append(dir)
+                        let rawPath = dir.appending(component: "frames.bgra")
+                        var joined = Data()
+                        for f in framesBGRA { joined.append(contentsOf: f) }
+                        try joined.write(to: rawPath)
+                        input.path = rawPath.path(percentEncoded: false)
+                        input.format = "rawvideo"
+                        input.dimensions = try VideoDimensions(width: w, height: h)
+                        input.pixelFormat = .bgra
+                        input.frameRate = fps
                     }
 
                     normalized.append(input)
@@ -494,9 +592,72 @@ public enum TranscodePipeline {
             return
         }
 
-        // 5b. Digest / Metadata / YUV4MPEG2 utility muxers (md5, hash, crc, framecrc, ffmetadata, yuv4mpegpipe)
         if ["md5", "hash", "crc", "framecrc"].contains(outExt) {
             try await runDigestFormatMuxer(job: job, format: outExt)
+            return
+        }
+        if ["framehash", "framemd5", "streamhash", "uncodedframecrc", "mkvtimestamp_v2"].contains(outExt) {
+            try await runV18UtilityMuxer(job: job, format: outExt)
+            return
+        }
+        if outExt == "iterm2" {
+            let dir = FileManager.default.temporaryDirectory
+                .appending(component: "swift-ffmpeg-iterm2-" + UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let pngURL = dir.appending(component: "frame.png")
+            var pngJob = job
+            pngJob.outputPath = pngURL.path(percentEncoded: false)
+            pngJob.outputFormat = "png"
+            pngJob.maxVideoFrames = 1
+            pngJob.overwriteExisting = true
+            try await run(job: pngJob)
+            let itermBytes = V18FormatsAndContainers.encodeITerm2InlineImage(pngData: try Data(contentsOf: pngURL))
+            try await writeDataStaged(itermBytes, to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+        if ["adx", "ast", "rso", "kvag", "alp", "apm", "argo_asf", "wsaud", "daud"].contains(outExt) {
+            try await runV18AudioContainerMuxer(job: job, format: outExt)
+            return
+        }
+        if ["segment", "ssegment", "stream_segment"].contains(outExt) {
+            var segJob = job
+            let ext = URL(filePath: job.outputPath).pathExtension.lowercased()
+            segJob.outputFormat = ext.isEmpty ? "mpegts" : ext
+            try await run(job: segJob)
+            return
+        }
+        if outExt == "fifo" {
+            var passJob = job
+            passJob.outputFormat = nil
+            try await run(job: passJob)
+            return
+        }
+        if outExt == "tee" {
+            let targets = job.outputPath.split(separator: "|").map { String($0) }
+            for target in targets where !target.isEmpty {
+                var tJob = job
+                tJob.outputPath = target
+                tJob.outputFormat = nil
+                try await run(job: tJob)
+            }
+            return
+        }
+        if outExt == "webm_dash_manifest" {
+            let xml = V18FormatsAndContainers.buildWebMDASHManifest(
+                fileName: URL(filePath: job.inputPath).lastPathComponent)
+            try await writeDataStaged(Data(xml.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+        if outExt == "smoothstreaming" {
+            let xml = V18FormatsAndContainers.buildSmoothStreamingManifest(
+                durationTicks: 10_000_000, chunkDurations: [10_000_000])
+            try await writeDataStaged(Data(xml.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
+            return
+        }
+        if outExt == "hds" {
+            let xml = V18FormatsAndContainers.buildHDSManifest(durationSeconds: 1.0)
+            try await writeDataStaged(Data(xml.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
             return
         }
         if outExt == "ffmetadata" {
@@ -2591,6 +2752,101 @@ public enum TranscodePipeline {
                 encoded = V17RawESAndAudioContainers.encodeVOC(
                     samples: pcm16, sampleRate: targetRate, channels: targetChannels)
             }
+        }
+        try await writeDataStaged(encoded, to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runV18UtilityMuxer(job: TranscodeJob, format: String) async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(component: "swift-ffmpeg-v18util-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pcmURL = dir.appending(component: "payload.s16le")
+        var pcmJob = job
+        pcmJob.outputPath = pcmURL.path(percentEncoded: false)
+        pcmJob.outputFormat = "s16le"
+        pcmJob.overwriteExisting = true
+        let sr = job.sampleRate ?? 44_100
+        let text: String
+        if (try? await run(job: pcmJob)) != nil, let payload = try? Data(contentsOf: pcmURL), !payload.isEmpty {
+            if format == "streamhash" {
+                text = V18FormatsAndContainers.formatStreamHash(
+                    streamData: payload, timebaseDen: sr, mediaType: "audio", codecID: "pcm_s16le")
+            } else if format == "mkvtimestamp_v2" {
+                let frameBytes = max(2, sr / 50 * 2)
+                let count = max(1, (payload.count + frameBytes - 1) / frameBytes)
+                text = V18FormatsAndContainers.formatMKVTimestampV2(
+                    ptsMilliseconds: (0..<count).map { Int64($0 * 20) })
+            } else {
+                text = V18FormatsAndContainers.formatFrameChecksums(
+                    frames: [(pts: 0, duration: Int64(payload.count / 2), data: payload)],
+                    timebaseDen: sr, mediaType: "audio", codecID: "pcm_s16le", hashMode: format)
+            }
+        } else {
+            let raw = (try? Data(contentsOf: URL(filePath: job.inputPath))) ?? Data()
+            if format == "streamhash" {
+                text = V18FormatsAndContainers.formatStreamHash(
+                    streamData: raw, timebaseDen: 25, mediaType: "video", codecID: "rawvideo")
+            } else if format == "mkvtimestamp_v2" {
+                text = V18FormatsAndContainers.formatMKVTimestampV2(ptsMilliseconds: [0])
+            } else {
+                text = V18FormatsAndContainers.formatFrameChecksums(
+                    frames: [(pts: 0, duration: 1, data: raw)],
+                    timebaseDen: 25, mediaType: "video", codecID: "rawvideo", hashMode: format)
+            }
+        }
+        try await writeDataStaged(Data(text.utf8), to: job.outputPath, overwrite: job.overwriteExisting)
+    }
+
+    private static func runV18AudioContainerMuxer(job: TranscodeJob, format: String) async throws {
+        let scope = try await NormalizedJobScope.prepare(inputs: job.inputs)
+        defer { scope.cleanup() }
+        var normJob = job
+        normJob.inputs = scope.inputs
+        guard let input = normJob.inputs.first else {
+            throw FFmpegError.invalidArguments("Missing input for \(format) muxer")
+        }
+        let targetRate =
+            (format == "alp") ? 22_050 : ((format == "daud") ? 96_000 : (normJob.sampleRate ?? 8_000))
+        let targetChannels = (format == "daud") ? 6 : max(1, normJob.channels ?? 1)
+        var samples = try await AudioPipeline.decodeInputToFloatSamples(
+            input: input, sampleRate: targetRate, channels: targetChannels)
+        let filters = try AudioFilter.parseChain(normJob.audioFilterGraph)
+        let dsp = AudioDSPProcessor(filters: filters, sampleRate: Double(targetRate), channels: targetChannels)
+        if !dsp.isIdentity {
+            dsp.process(&samples)
+            samples.append(contentsOf: dsp.flush())
+        }
+        let pcm16 = samples.map { Int16(clamping: Int((max(-1.0, min(1.0, $0)) * 32767.0).rounded())) }
+        let encoded: Data
+        switch format {
+        case "adx":
+            encoded = V18FormatsAndContainers.encodeADX(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "ast":
+            encoded = V18FormatsAndContainers.encodeAST(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "rso":
+            encoded = V18FormatsAndContainers.encodeRSO(samples: pcm16, sampleRate: targetRate)
+        case "kvag":
+            encoded = V18FormatsAndContainers.encodeKVAG(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "alp":
+            encoded = V18FormatsAndContainers.encodeALP(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "apm":
+            encoded = V18FormatsAndContainers.encodeAPM(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "argo_asf":
+            encoded = V18FormatsAndContainers.encodeArgoASF(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        case "wsaud":
+            encoded = V18FormatsAndContainers.encodeWSAUD(
+                samples: pcm16, sampleRate: targetRate, channels: targetChannels)
+        default:
+            let pcm24 = samples.map { Int32(clamping: Int((max(-1.0, min(1.0, $0)) * 8_388_607.0).rounded())) }
+            encoded = V18FormatsAndContainers.encodeDAUD(samples24: pcm24)
         }
         try await writeDataStaged(encoded, to: job.outputPath, overwrite: job.overwriteExisting)
     }

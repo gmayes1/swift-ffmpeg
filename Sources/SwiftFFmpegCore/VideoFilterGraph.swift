@@ -1834,6 +1834,33 @@ public struct VideoFilterProcessor: Sendable {
                 rgba: pixels, width: bgraBuffer.width, height: bgraBuffer.height)
         case "apng":
             return try V17AppleFrameworkCodecs.encodeAPNG(framesBGRA: [bgraBuffer], fps: 25.0)
+        case "webp":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return try V18FormatsAndContainers.encodeWebPLossless(
+                bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "fits", "fit":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V18FormatsAndContainers.encodeFITS(
+                bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "vbn":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V18Codecs.encodeVBN(bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "ktx":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V18FormatsAndContainers.encodeKTX(
+                bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "xface":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V18Codecs.encodeXFace(bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "jls", "jpegls":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V19VideoCodecs.encodeJPEGLS(bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "a64":
+            let bgra = V14CreatorFilters.extractPackedBGRA(bgraBuffer)
+            return V19VideoCodecs.encodeA64Multi(bgra: bgra, width: bgraBuffer.width, height: bgraBuffer.height)
+        case "avif":
+            return try V17AppleFrameworkCodecs.encodeWithImageIO(
+                bgra: bgraBuffer, typeIdentifier: "public.avif")
         case "jp2", "j2k", "jpeg2000", "j2k_pipe", "exr", "exr_pipe", "dds", "dds_pipe", "astc", "ico":
             if let uti = V17AppleFrameworkCodecs.utiForImageExtension(extLower) {
                 return try V17AppleFrameworkCodecs.encodeWithImageIO(bgra: bgraBuffer, typeIdentifier: uti)

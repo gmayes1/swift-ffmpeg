@@ -171,6 +171,8 @@ public enum ImageFormatPipeline {
         "qoi_pipe", "hdr_pipe", "sgi_pipe", "pcx_pipe", "xbm_pipe", "wbmp_pipe",
         "j2k_pipe", "exr_pipe", "jpegxl_pipe", "psd_pipe", "dds_pipe", "qdraw_pipe", "rw2_pipe",
         "sunrast_pipe", "xwd_pipe", "xpm_pipe", "dpx_pipe",
+        "fits", "fit", "vbn", "vbn_pipe", "ktx", "xface", "avif",
+        "jls", "jpegls", "jpegls_pipe", "a64",
     ]
 
     public static func decodeImageFramesBGRA(url: URL) throws -> [vImage.PixelBuffer<
@@ -301,6 +303,56 @@ public enum ImageFormatPipeline {
             return try V17AppleFrameworkCodecs.decodeDPX(try Data(contentsOf: url))
         case "pgmyuv":
             return try V17AppleFrameworkCodecs.decodePGMYUV(try Data(contentsOf: url))
+        case "fits", "fit":
+            let r = try V18FormatsAndContainers.decodeFITS(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: r.width * r.height * 4)
+            for i in 0..<(r.width * r.height) {
+                rgba[i * 4 + 0] = r.bgra[i * 4 + 2]
+                rgba[i * 4 + 1] = r.bgra[i * 4 + 1]
+                rgba[i * 4 + 2] = r.bgra[i * 4 + 0]
+                rgba[i * 4 + 3] = r.bgra[i * 4 + 3]
+            }
+            return ImageDecoders.DecodedImage(width: r.width, height: r.height, rgba: rgba)
+        case "vbn":
+            let r = try V18Codecs.decodeVBN(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: r.width * r.height * 4)
+            for i in 0..<(r.width * r.height) {
+                rgba[i * 4 + 0] = r.bgra[i * 4 + 2]
+                rgba[i * 4 + 1] = r.bgra[i * 4 + 1]
+                rgba[i * 4 + 2] = r.bgra[i * 4 + 0]
+                rgba[i * 4 + 3] = r.bgra[i * 4 + 3]
+            }
+            return ImageDecoders.DecodedImage(width: r.width, height: r.height, rgba: rgba)
+        case "ktx":
+            let r = try V18FormatsAndContainers.decodeKTX(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: r.width * r.height * 4)
+            for i in 0..<(r.width * r.height) {
+                rgba[i * 4 + 0] = r.bgra[i * 4 + 2]
+                rgba[i * 4 + 1] = r.bgra[i * 4 + 1]
+                rgba[i * 4 + 2] = r.bgra[i * 4 + 0]
+                rgba[i * 4 + 3] = r.bgra[i * 4 + 3]
+            }
+            return ImageDecoders.DecodedImage(width: r.width, height: r.height, rgba: rgba)
+        case "xface":
+            let r = V18Codecs.decodeXFace(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: r.width * r.height * 4)
+            for i in 0..<(r.width * r.height) {
+                rgba[i * 4 + 0] = r.bgra[i * 4 + 2]
+                rgba[i * 4 + 1] = r.bgra[i * 4 + 1]
+                rgba[i * 4 + 2] = r.bgra[i * 4 + 0]
+                rgba[i * 4 + 3] = r.bgra[i * 4 + 3]
+            }
+            return ImageDecoders.DecodedImage(width: r.width, height: r.height, rgba: rgba)
+        case "jls", "jpegls":
+            let r = try V19VideoCodecs.decodeJPEGLS(try Data(contentsOf: url))
+            var rgba = [UInt8](repeating: 255, count: r.width * r.height * 4)
+            for i in 0..<(r.width * r.height) {
+                rgba[i * 4 + 0] = r.bgra[i * 4 + 2]
+                rgba[i * 4 + 1] = r.bgra[i * 4 + 1]
+                rgba[i * 4 + 2] = r.bgra[i * 4 + 0]
+                rgba[i * 4 + 3] = r.bgra[i * 4 + 3]
+            }
+            return ImageDecoders.DecodedImage(width: r.width, height: r.height, rgba: rgba)
         default:
             return nil
         }
