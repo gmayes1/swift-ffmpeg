@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - name: Toolchain
+        run: |
+          swift --version
+          sw_vers
+          system_profiler SPDisplaysDataType | grep -E 'Chipset|Metal' || true
+      - name: Install ffmpeg
+        run: brew install --quiet ffmpeg
+      - name: Build
+        run: swift build --build-tests
+      - name: CPU tests
+        run: swift test --skip-build --filter SwiftFFmpegTests
+      - name: GPU tests
+        run: swift test --skip-build --filter SwiftFFmpegGPUTests
+      - name: Release build
+        run: swift build -c release
