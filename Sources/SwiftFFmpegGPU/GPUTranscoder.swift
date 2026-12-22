@@ -54,20 +54,24 @@ public struct GPUTranscoder: Sendable {
     public var output: URL
     public var filters: [any GPUFilter]
     public var settings: EncoderSettings
+    public var audio: AudioMode
     public var framesInFlight: Int
 
     public init(
         input: URL, output: URL, filters: [any GPUFilter], settings: EncoderSettings = EncoderSettings(),
-        framesInFlight: Int = 3
+        audio: AudioMode = .passthrough, framesInFlight: Int = 3
     ) {
         self.input = input
         self.output = output
         self.filters = filters
         self.settings = settings
+        self.audio = audio
         self.framesInFlight = max(1, framesInFlight)
     }
 
     public func run(context: GPUContext) async throws -> TranscodeReport {
+        guard input.resolvingSymlinksInPath().standardizedFileURL != output.resolvingSymlinksInPath().standardizedFileURL
+        else { throw GPUError.writerFailed("output would overwrite the input \(input.lastPathComponent)") }
         let startTelemetry = context.telemetry.snapshot
         let startCPU = ProcessCPUTime.seconds()
         let clock = ContinuousClock()
@@ -86,7 +90,8 @@ public struct GPUTranscoder: Sendable {
                     if encoder == nil {
                         encoder = try HardwareEncoder(
                             outputURL: output, width: frame.width, height: frame.height, color: frame.color,
-                            bitDepth: frame.pixelFormat.bitDepth, settings: settings, context: context)
+                            bitDepth: frame.pixelFormat.bitDepth, settings: settings,
+                            copyingAudioFrom: audio == .passthrough ? input : nil, context: context)
                     }
                     try await encoder?.encode(frame)
                     nextToEncode += 1

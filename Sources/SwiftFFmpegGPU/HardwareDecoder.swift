@@ -90,9 +90,11 @@ public struct HardwareDecoder: Sendable {
                 }
                 guard let session else { return kVTInvalidSessionErr }
                 let color = streamColor
+                let isHidden = sampleBuffer.sampleAttachments.first?[.doNotDisplay] as? Bool ?? false
                 return VTDecompressionSessionDecodeFrame(
-                    session, sampleBuffer: sampleBuffer, flags: [], infoFlagsOut: nil
+                    session, sampleBuffer: sampleBuffer, flags: isHidden ? ._DoNotOutputFrame : [], infoFlagsOut: nil
                 ) { status, _, imageBuffer, presentationTime, duration in
+                    if isHidden && status == noErr { return }
                     guard status == noErr, let imageBuffer else {
                         decoded.withLock { $0.append(.failure(.decoderFailed("frame", status))) }
                         return

@@ -59,7 +59,8 @@ public actor HardwareEncoder {
 
     public init(
         outputURL: URL, width: Int, height: Int, color: ColorDescription, bitDepth: Int,
-        settings: EncoderSettings = EncoderSettings(), context: GPUContext
+        settings: EncoderSettings = EncoderSettings(), copyingAudioFrom audioSource: URL? = nil,
+        context: GPUContext
     ) throws {
         self.outputURL = outputURL
         self.settings = settings
@@ -114,10 +115,19 @@ public actor HardwareEncoder {
 
         let channel = self.channel
         let firstPresentationTime = self.firstPresentationTime
+        let failure = self.failure
         let fileType: AVFileType = outputURL.pathExtension.lowercased() == "mp4" ? .mp4 : .mov
         writerTask = Task {
-            try await Self.write(
-                channel: channel, to: outputURL, fileType: fileType, sessionStart: firstPresentationTime)
+            do {
+                try await Self.write(
+                    channel: channel, to: outputURL, fileType: fileType, sessionStart: firstPresentationTime,
+                    audioSource: audioSource)
+            } catch {
+                let reported = error as? GPUError ?? .writerFailed("\(error)")
+                failure.withLock { $0 = $0 ?? reported }
+                channel.finish(throwing: error)
+                throw error
+            }
         }
     }
 
@@ -177,25 +187,47 @@ public actor HardwareEncoder {
     @concurrent
     private static func write(
         channel: BoundedChannel<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>, to url: URL,
-        fileType: AVFileType, sessionStart: OSAllocatedUnfairLock<CMTime?>
+        fileType: AVFileType, sessionStart: OSAllocatedUnfairLock<CMTime?>, audioSource: URL?
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         guard let first = try await channel.receive() else {
             throw GPUError.writerFailed("encoder produced no samples")
         }
+        let audio: AudioPassthrough? = if let audioSource { try await AudioPassthrough(url: audioSource) } else { nil }
         let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
         do {
             let input = AVAssetWriterInput(
                 mediaType: .video, outputSettings: nil, sourceFormatHint: first.formatDescription)
             guard writer.canAdd(input) else { throw GPUError.writerFailed("cannot add video input") }
-            let receiver = writer.inputReceiver(for: input)
-            try writer.start()
-            writer.startSession(atSourceTime: sessionStart.withLock { $0 } ?? first.presentationTimeStamp)
-            try await receiver.append(first)
-            while let sample = try await channel.receive() {
-                try await receiver.append(sample)
+            let video = TrackWriter(writer.inputReceiver(for: input))
+            var audioCopies: [(id: CMPersistentTrackID, writer: TrackWriter)] = []
+            for track in audio?.tracks ?? [] {
+                guard let input = audio?.makeInput(for: track), writer.canAdd(input) else {
+                    throw GPUError.writerFailed(
+                        "\(fileType.rawValue) cannot hold this audio format without re-encoding")
+                }
+                audioCopies.append((track.id, TrackWriter(writer.inputReceiver(for: input))))
             }
-            receiver.finish()
+            if let timescale = audio?.timescale { writer.movieTimeScale = timescale }
+            try writer.start()
+            let videoStart = sessionStart.withLock { $0 } ?? first.presentationTimeStamp
+            writer.startSession(atSourceTime: min(videoStart, audio?.earliestStart ?? videoStart))
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                if let asset = audio?.asset {
+                    for copy in audioCopies {
+                        group.addTask {
+                            do {
+                                try await copy.writer.copyTrack(copy.id, of: asset)
+                            } catch {
+                                channel.finish(throwing: error)
+                                throw error
+                            }
+                        }
+                    }
+                }
+                group.addTask { try await video.write(first, then: channel) }
+                try await group.waitForAll()
+            }
         } catch {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)
