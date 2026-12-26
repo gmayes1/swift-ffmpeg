@@ -8,7 +8,7 @@ description: "A command-line media toolkit that matches FFmpeg. It has no interf
 
 SwiftFFmpeg is a command line and a library. Its options and output copy FFmpeg's on purpose.
 
-Layout follows Apple's [Human Interface Guidelines: Layout](https://developer.apple.com/design/human-interface-guidelines/layout), as revised on 9 September 2026. Read this file before changing anything people see. If it and Apple's page disagree, Apple's page wins: fix this file in the same change.
+This file takes Apple's [Human Interface Guidelines: Layout](https://developer.apple.com/design/human-interface-guidelines/layout), as revised on 9 September 2026, and settles what it means for a command line and the pictures it draws. Read it before changing anything people see. If it and Apple's page disagree, Apple's page wins: fix this file in the same change.
 
 ## Terminal output
 
@@ -28,18 +28,14 @@ Layout follows Apple's [Human Interface Guidelines: Layout](https://developer.ap
 1. Compare the output with `ffmpeg` for the same arguments.
 2. Read new help text in an 80-column terminal.
 
-## If this gets a window or a screen
+## If `ffplay` gets a real window
 
-A playback window for `ffplay` would be the likely first case. Video fills the window without being stretched, and the controls float over it and hide.
+1. **The video is the window.** It keeps its proportions, with black where they don't match, and it resizes from any edge.
+2. **Controls float over it on Liquid Glass and hide** when the pointer rests. Use the clear style with dimming behind it, because video can be any color.
+3. **Play, the scrubber and time go together**, raised well above the bottom edge, which a Mac window can push off the screen. Every one has FFplay's own key.
+4. **Captions move up** when the controls appear, so neither covers the other.
+5. **Stream details open in an inspector** on the trailing side, video first, then audio, then subtitles. They never cover the picture.
+6. In full screen, nothing important goes behind the camera housing.
+7. FFplay's options still decide the window's size and position when someone gives them.
 
-Follow the Layout page in full. The rules that shape a first version:
-
-- Start from system structures, such as `NavigationSplitView`, `TabView` or a `Form`.
-- Put the most important thing at the top, on the leading edge.
-- Choose layouts from size classes and available space, never from the device model or orientation.
-- Stay inside the safe areas. Only backgrounds run past them.
-- Use text styles so text follows Dynamic Type, and let rows stack as it grows.
-- Set controls apart from content with Liquid Glass and scroll edge effects, not solid bars.
-- On the Mac, keep controls and critical information away from the bottom of the window.
-
-Then replace this section with the real design: colors, type, spacing, components and known gaps.
+Then replace this section with the real screens and their known gaps.
